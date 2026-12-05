@@ -1,0 +1,224 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #F4F7FC;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F8FAFC;
+  --color-surface-muted: #EDF2FA;
+  --color-border-hairline: #D9E2EC;
+
+  --color-ink: #0F172A;
+  --color-ink-muted: #475569;
+  --color-ink-subtle: #64748B;
+
+  --color-brand-blue: #3979C9;
+  --color-brand-blue-hover: #2B62A8;
+  --color-brand-blue-dark: #1E4D8C;
+  --color-brand-amber: #E8B63E;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes logist-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-12px); }
+}
+
+@keyframes logist-bob {
+  0%, 100% { transform: translateY(0) rotate(-1deg); }
+  50% { transform: translateY(-7px) rotate(1deg); }
+}
+
+@keyframes logist-drift {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@keyframes logist-spin {
+  to { transform: rotate(360deg); }
+}
+
+@layer components {
+  .logist-display {
+    font-family: "Manrope", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: -0.025em;
+  }
+
+  .logist-nav-link {
+    position: relative;
+    color: #586477;
+    transition: color 0.2s ease;
+  }
+
+  .logist-nav-link::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    bottom: -6px;
+    width: 0;
+    height: 2px;
+    background: #3979c9;
+    transition: width 0.22s ease;
+  }
+
+  .logist-nav-link:hover {
+    color: #3979c9;
+  }
+
+  .logist-nav-link:hover::after {
+    width: 100%;
+  }
+
+  .logist-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    border-radius: 9999px;
+    background: #3979c9;
+    color: #ffffff;
+    font-weight: 700;
+    box-shadow: 0 10px 24px rgba(57, 121, 201, 0.22);
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, background-color 0.2s ease;
+  }
+
+  .logist-btn-primary:hover {
+    transform: translateY(-2px);
+    background: #2d69b3;
+    box-shadow: 0 14px 28px rgba(57, 121, 201, 0.28);
+  }
+
+  .logist-btn-light {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    border-radius: 9999px;
+    background: #ffffff;
+    color: #101827;
+    font-weight: 700;
+    border: 1px solid #dce4ef;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+  }
+
+  .logist-btn-light:hover {
+    transform: translateY(-2px);
+    border-color: #b7cce7;
+    box-shadow: 0 12px 24px rgba(16, 24, 39, 0.08);
+  }
+
+  .logist-card-lift {
+    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s ease, border-color 0.28s ease;
+  }
+
+  .logist-card-lift:hover {
+    transform: translateY(-6px);
+    box-shadow: 0 20px 42px rgba(28, 58, 101, 0.11);
+    border-color: #b7cce7;
+  }
+
+  .logist-card-lift .logist-card-visual {
+    transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .logist-card-lift:hover .logist-card-visual {
+    transform: translateY(-4px) scale(1.03);
+  }
+
+  .logist-card-lift .logist-icon-circle {
+    transition: transform 0.25s ease, background-color 0.25s ease, color 0.25s ease;
+  }
+
+  .logist-card-lift:hover .logist-icon-circle {
+    transform: rotate(-8deg) scale(1.08);
+    background-color: #dceaff;
+  }
+
+  .logist-float {
+    animation: logist-float 6s ease-in-out infinite;
+  }
+
+  .logist-float-slow {
+    animation: logist-float 8s ease-in-out -2s infinite;
+  }
+
+  .logist-bob {
+    animation: logist-bob 4.2s ease-in-out infinite;
+  }
+
+  .logist-orbit {
+    animation: logist-spin 32s linear infinite;
+    transform-origin: center;
+  }
+
+  .logist-marquee-track {
+    display: flex;
+    width: max-content;
+    animation: logist-drift 34s linear infinite;
+  }
+
+  .logist-marquee:hover .logist-marquee-track {
+    animation-play-state: paused;
+  }
+
+  .logist-faq-answer {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.3s ease;
+  }
+
+  .logist-faq-answer > div {
+    overflow: hidden;
+  }
+
+  .logist-faq-item[data-open="true"] .logist-faq-answer {
+    grid-template-rows: 1fr;
+  }
+
+  .logist-faq-plus {
+    transition: transform 0.25s ease;
+  }
+
+  .logist-faq-item[data-open="true"] .logist-faq-plus {
+    transform: rotate(45deg);
+  }
+
+  .logist-shadow-soft {
+    box-shadow: 0 18px 55px rgba(28, 58, 101, 0.09);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Local database
+data/*.db*
+
+# Non-essential docs & metadata for setup
+BUILD-STATUS.md
+DECISIONS.md
+docs/
+.aistudio/
