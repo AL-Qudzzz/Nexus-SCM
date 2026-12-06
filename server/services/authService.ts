@@ -51,13 +51,14 @@ export function extractSessionToken(req: Request): { token: string | null; viaCo
 
 export function setSessionCookie(res: Response, token: string): void {
   const isProd = process.env.NODE_ENV === 'production';
+  const isSecureReq = Boolean(res.req?.secure || res.req?.headers['x-forwarded-proto'] === 'https');
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     `Max-Age=${SESSION_TTL_HOURS * 3600}`,
   ];
-  if (isProd || process.env.FORCE_SECURE_COOKIES === 'true') {
+  if (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true') {
     parts.push('SameSite=None', 'Secure', 'Partitioned');
   } else {
     parts.push('SameSite=Lax');
@@ -67,8 +68,9 @@ export function setSessionCookie(res: Response, token: string): void {
 
 export function clearSessionCookie(res: Response): void {
   const isProd = process.env.NODE_ENV === 'production';
+  const isSecureReq = Boolean(res.req?.secure || res.req?.headers['x-forwarded-proto'] === 'https');
   const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
-  if (isProd || process.env.FORCE_SECURE_COOKIES === 'true') {
+  if (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true') {
     parts.push('SameSite=None', 'Secure', 'Partitioned');
   } else {
     parts.push('SameSite=Lax');
