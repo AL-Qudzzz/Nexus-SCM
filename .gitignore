@@ -8,11 +8,11 @@ coverage/
 !.env.example
 
 # Local database
-data/*.db*
+# data/*.db*
 
 # Non-essential docs & metadata for setup
 BUILD-STATUS.md
 DECISIONS.md
-docs/
+# docs/
 .aistudio/
 .agents/
