@@ -7,14 +7,14 @@ This document explains the application structure, technology stack, runtime comp
 | Metadata | Value |
 |---|---|
 | Product | SCM Nexus — Toyota Integrated Supply Chain Management |
-| Architecture | Modular Monolith + Asynchronous Worker |
+| Architecture | TypeScript Modular Monolith + DB-Backed Async Worker |
 | Baseline | PRD v1.0, 1 December 2026 |
-| Frontend | Next.js + TypeScript |
-| Backend | FastAPI + Python |
-| Database | PostgreSQL |
-| Queue/cache | Redis |
-| Worker | Celery |
-| Deployment | Docker Compose |
+| Frontend | React + TypeScript + Vite |
+| Backend | Node.js + Express + TypeScript |
+| Database | Supabase PostgreSQL |
+| File Storage | Supabase Storage (Private Buckets) |
+| Queue / Jobs | PostgreSQL-backed `background_jobs` + Node Worker |
+| Deployment | Native Node.js / PaaS + Supabase Cloud (Docker not required) |
 
 > SCM Nexus is a conceptual/academic prototype based on public Toyota sources, historical case references, synthetic operational transactions and industry benchmarks. It is not Toyota's internal system. No direct Toyota ERP/MES/TMS/DMS, live supplier feed or live GPS integration is included.
 
@@ -33,23 +33,24 @@ This document explains the application structure, technology stack, runtime comp
 
 | Layer | Decision | Purpose |
 |---|---|---|
-| Application topology | Modular monolith | One backend deployment with isolated domain packages |
-| Frontend | Next.js App Router + TypeScript | Public pages, protected workspace and supplier portal |
-| API | FastAPI REST under `/api/v1` | Typed contracts and Python domain/data tooling |
-| ORM/schema | SQLAlchemy + Alembic | Persistence and versioned schema migrations |
-| Validation | Pydantic | Request/response and domain-boundary validation |
-| Database | PostgreSQL | Relational system of record |
-| Jobs | Celery + Redis | Import, forecast, MRP and large exports |
+| Application topology | TypeScript Modular Monolith | One Node.js/Express backend deployment with isolated domain services |
+| Frontend | React + TypeScript + Vite | Public pages, protected workspace and supplier portal |
+| API | Express REST under `/api/v1` | Typed TypeScript contracts and domain-boundary enforcement |
+| Schema & migrations | Supabase PostgreSQL (`pg` + versioned SQL migrations) | Persistence, foreign keys, row locking and versioned migrations |
+| Validation | TypeScript domain rules & request validators | Request/response and domain-boundary validation |
+| Database | Supabase PostgreSQL | Managed relational system of record (no Docker required) |
+| File storage | Supabase Storage (private bucket) | Private storage for source workbooks, CAR/assessment evidence and POD |
+| Jobs | PostgreSQL `background_jobs` + Node.js async worker | Import, forecast, MRP and large exports without Redis/Celery |
 | UI | Tailwind CSS + reusable accessible component primitives | Consistent responsive design |
 | Component animation | Motion | Small interaction transitions |
 | Landing animation | GSAP + ScrollTrigger, selectively | Homepage storytelling only |
 | Smooth scroll | Lenis on public landing pages only | Do not replace native dashboard/table scroll |
 | Charts | Recharts baseline | One consistent chart library |
-| Deployment | Docker Compose | Reproducible MVP deployment |
-| Reverse proxy | Nginx or Caddy; choose one | TLS termination and routing |
-| Testing | Pytest, frontend tests and Playwright E2E | Unit/API/integration/browser coverage |
+| Deployment | Node.js / PaaS + Supabase Cloud | Direct deployment without mandatory Docker Compose |
+| Reverse proxy / TLS | Platform-managed TLS (or Nginx/Caddy if self-hosted) | TLS termination and routing |
+| Testing | `tsx --test` (`node:test`), frontend tests and Playwright E2E | Unit/API/integration/browser coverage |
 
-Do not add microservices, Kubernetes, Kafka, GraphQL, a second ORM or a second chart library without an approved architecture decision.
+Do not add microservices, Kubernetes, Kafka, GraphQL, Firebase/Firestore, a second ORM or a second chart library without an approved architecture decision.
 
 ## 4. System context
 
@@ -60,16 +61,15 @@ flowchart TB
  Supplier[Supplier Portal User] --> Browser
  Admin[System Administrator] --> Browser
  Auditor[Management / Auditor] --> Browser
- Browser --> FE[Next.js Web Application]
- FE -->|HTTPS REST JSON| API[FastAPI Modular Backend]
- API --> DB[(PostgreSQL)]
- API --> Redis[(Redis)]
- Redis --> Worker[Celery Worker]
- Worker --> DB
- API --> Files[(Private File Storage)]
- Worker --> Files
+ Browser --> FE[React + Vite Web Application]
+ FE -->|HTTPS REST JSON| API[Express TypeScript Backend]
+ API --> DB[(Supabase PostgreSQL)]
+ API --> Jobs[Async Job Worker]
+ Jobs --> DB
+ API --> Files[(Supabase Private Storage)]
+ Jobs --> Files
  API --> Logs[Logs and Metrics]
- Worker --> Logs
+ Jobs --> Logs
 ```
 
 ### Runtime responsibilities
@@ -77,13 +77,12 @@ flowchart TB
 | Component | Responsibility | Must not do |
 |---|---|---|
 | Browser | Render UI and collect user input | Be the only authorization layer |
-| Next.js | Routing, forms, UI state, API client, charts/tables | Connect directly to PostgreSQL or calculate authoritative stock |
-| FastAPI | Auth, RBAC, domain rules, workflow, transactions | Run heavy ETL/MRP synchronously in a web request |
-| PostgreSQL | Persist authoritative business state | Be mutated by frontend |
-| Redis | Broker/cache | Become the business system of record |
-| Celery worker | Long-running imports/forecast/MRP/exports | Bypass domain rules, audit or lineage |
-| File storage | Source files, evidence and optional POD attachments | Be publicly readable by default |
-| Reverse proxy | TLS and routing | Contain business rules |
+| React + Vite SPA | Routing, forms, UI state, API client, charts/tables | Connect directly to Supabase DB with privileged keys or calculate authoritative stock |
+| Express Backend | Auth, RBAC, domain rules, workflow, transactions | Run heavy ETL/MRP synchronously in a web request |
+| Supabase PostgreSQL | Persist authoritative business state and `background_jobs` | Be mutated directly from browser bypassing backend RBAC |
+| Async Worker | Long-running imports/forecast/MRP/exports | Bypass domain rules, audit or lineage |
+| Supabase Storage | Private source files, evidence and POD attachments | Use public buckets for sensitive evidence |
+| Platform TLS / Proxy | TLS and routing | Contain business rules |
 
 ## 5. High-level component architecture
 
@@ -108,13 +107,12 @@ flowchart LR
   Admin[Administration]
  end
  subgraph Infra[Infrastructure]
-  Repos[Repositories / SQLAlchemy]
+  Repos[Repositories / PostgreSQL]
   Jobs[Job Dispatcher]
-  Storage[Storage Adapter]
+  Storage[Supabase Storage Adapter]
  end
- PG[(PostgreSQL)]
- R[(Redis)]
- FS[(Private File Volume)]
+ PG[(Supabase PostgreSQL)]
+ FS[(Supabase Private Bucket)]
  Public --> SharedUI
  Workspace --> SharedUI
  Portal --> SharedUI
@@ -142,7 +140,7 @@ flowchart LR
  Data --> Jobs
  Demand --> Jobs
  Production --> Jobs
- Jobs --> R
+ Jobs --> PG
  Storage --> FS
 ```
 
@@ -152,7 +150,7 @@ flowchart LR
 
 | Technology | Responsibility |
 |---|---|
-| Next.js App Router | Route hierarchy, layouts, public rendering and protected routes |
+| React + Vite + Router | Route hierarchy, layouts, public rendering and protected routes |
 | TypeScript | Typed props, API contracts, state and domain-safe UI |
 | Tailwind CSS | Responsive layout, design tokens and utility styling |
 | Reusable UI primitives | Buttons, forms, dialogs, menus, tables, tabs and accessible controls |
@@ -238,27 +236,27 @@ backend/
 │   │   ├── master_data/ analytics/ demand/ procurement/
 │   │   ├── production/ inventory/ logistics/ workflow/
 │   │   ├── notifications/ audit/ reports/ administration/
-│   ├── workers/{celery_app.py,tasks/}
+│   ├── workers/{jobRunner.ts,tasks/}
 │   ├── integrations/storage/
 │   └── shared/{enums,pagination,idempotency,provenance}/
-├── alembic/
+├── migrations/
 ├── scripts/
 ├── tests/{unit,integration,api,fixtures}/
-├── pyproject.toml
-└── Dockerfile
+├── package.json
+└── tsconfig.json
 ```
 
 ### 7.3 Request execution path
 
 ```text
-HTTP Router
- → Authentication / Permission / Scope dependency
- → Pydantic request schema
+HTTP Router (Express)
+ → Authentication / Permission / Scope middleware
+ → TypeScript request schema validation
  → Application service / use case
  → Domain rules
- → Repository / SQLAlchemy
- → PostgreSQL transaction
- → Pydantic response schema
+ → Repository / PostgreSQL (`pg`)
+ → Supabase PostgreSQL transaction
+ → Typed JSON response envelope
 ```
 
 - Router: HTTP transport only.
@@ -387,7 +385,7 @@ Procurement owns supplier/PO follow-up and receipt-progress visibility. Its `Sup
 - Base path `/api/v1`; JSON; ISO 8601 timezone-aware timestamps.
 - Explicit units and pagination for collections.
 - Consistent error envelope and machine-readable error codes.
-- FastAPI generates OpenAPI; never expose secrets in URLs/logs.
+- Typed REST endpoints with OpenAPI/schema documentation; never expose secrets in URLs/logs.
 - Retryable mutations accept idempotency keys.
 
 Example success:
@@ -487,32 +485,29 @@ Job lifecycle: `QUEUED → RUNNING → SUCCEEDED | FAILED`; retry moves through 
 
 Structured logs should include timestamp, severity, environment, request/correlation ID, safe actor ID, route/job type, duration and outcome/error code. Never log passwords, tokens, reset links, secrets or private file contents.
 
-Health checks: frontend readiness; API liveness/readiness; PostgreSQL; Redis; worker heartbeat/queue; file storage.
+Health checks: frontend readiness; API liveness/readiness; Supabase PostgreSQL connectivity; worker heartbeat/queue; Supabase Storage connectivity.
 
-Back up PostgreSQL and private file storage. Document retention and restore. Test restore into non-production; a successful scheduled command alone is not proof of recoverability.
+Back up Supabase PostgreSQL and private storage buckets. Document retention and restore. Test restore into non-production; a successful scheduled command alone is not proof of recoverability.
 
 ## 16. Deployment topology
 
 ```mermaid
 flowchart TB
- Internet[HTTPS Browser] --> Proxy[Reverse Proxy]
- Proxy --> FE[Next.js Container]
- Proxy --> API[FastAPI Container]
- API --> DB[(PostgreSQL Volume)]
- API --> R[(Redis)]
- R --> Worker[Celery Worker]
- Worker --> DB
- API --> Files[(Private File Volume)]
+ Internet[HTTPS Browser] --> Platform[PaaS / Reverse Proxy TLS]
+ Platform --> App[Node.js + Express + Vite/Dist]
+ App --> DB[(Supabase PostgreSQL)]
+ App --> Files[(Supabase Private Storage)]
+ Worker[Node.js Background Worker] --> DB
  Worker --> Files
 ```
 
-Compose services: `frontend`, `api`, `worker`, `redis`, `postgres`, `proxy`. Persistent volumes are required for PostgreSQL and private files; Redis persistence depends on environment/job design.
+Deployment model: Node.js application server (serving the built React frontend and `/api/v1` Express backend) connected to managed **Supabase PostgreSQL** and **Supabase Storage**. Docker Compose is not required.
 
 Environment rules:
-- Commit `.env.example` with placeholders only.
+- Commit `.env.example` with placeholders only (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET`).
 - `.env` is local and Git-ignored.
 - Separate development/test/production configuration.
-- Inject production secrets through deployment secret management.
+- Inject production secrets through deployment secret management (never expose `SUPABASE_SERVICE_ROLE_KEY` to the browser).
 - Never use production credentials/data in test fixtures.
 - Disable debug and verbose SQL logging in production.
 
@@ -535,7 +530,7 @@ Environment rules:
 ## 18. Implementation sequence
 
 1. Inspect repository, scaffold and environment.
-2. PostgreSQL schema, Alembic, config, logging and health checks.
+2. Supabase PostgreSQL schema, versioned SQL migrations, config, logging and health checks.
 3. Auth, RBAC, scope enforcement and audit foundation.
 4. Frontend design system, public pages and protected shell.
 5. Source catalog, import staging, validation, provenance and public actuals.
@@ -553,16 +548,16 @@ No direct Toyota ERP/MES/TMS/DMS; live supplier EDI/API; live GPS/telematics; li
 
 ## 20. Architecture checklist
 
-- [ ] One modular backend and PostgreSQL system of record.
+- [ ] One TypeScript modular backend (`Express`) and Supabase PostgreSQL system of record.
 - [ ] Domain ownership and API groups documented.
-- [ ] Long-running work uses workers.
+- [ ] Long-running work uses `background_jobs` async worker.
 - [ ] Backend RBAC and record-scope checks enforced.
 - [ ] Provenance represented in schema and UI.
 - [ ] Inventory mutations atomic and idempotent.
 - [ ] Workflow and audit events persisted.
-- [ ] File storage private and access-controlled.
+- [ ] Supabase Storage private and access-controlled via backend.
 - [ ] Reports preserve definitions and lineage.
-- [ ] Docker Compose starts the full app.
+- [ ] Native Node.js + Supabase deployment runs cleanly without Docker.
 - [ ] Backup/restore tested.
 - [ ] No out-of-scope live integration implied.
 
