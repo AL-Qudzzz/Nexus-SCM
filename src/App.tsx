@@ -29,6 +29,7 @@ import {
   SupplierProfilePage,
   SupplierPurchaseOrdersPage,
 } from './pages/SupplierPortalPages.tsx';
+import { ErrorBoundary, NotFoundPage, ProfilePage } from './components/ui/EntityExtensions.tsx';
 import { AlertBanner, Button, LoadingState } from './components/ui/Primitives.tsx';
 
 function ForbiddenView({ target }: { target: string }) {
@@ -53,6 +54,16 @@ function RedirectTo({ to }: { to: string }) {
   );
 }
 
+const REPORT_SECTIONS = new Set([
+  'demand',
+  'procurement',
+  'production',
+  'inventory',
+  'logistics',
+  'traceability',
+  'industry-benchmark',
+]);
+
 function AppRouterView() {
   const { pathname } = useRouter();
   const { user, loading, hasPermission } = useAuth();
@@ -74,7 +85,14 @@ function AppRouterView() {
   }
 
   if (!user) {
-    return <RedirectTo to="/login" />;
+    if (pathname.startsWith('/app') || pathname.startsWith('/supplier')) {
+      return <RedirectTo to="/login" />;
+    }
+    return (
+      <div className="min-h-screen bg-[#F4F7FC] p-6">
+        <NotFoundPage fallbackRoute="/" fallbackLabel="Return to Homepage" />
+      </div>
+    );
   }
 
   // Supplier Portal Route Isolation
@@ -82,13 +100,27 @@ function AppRouterView() {
     if (user.roleCode !== 'SUPPLIER_PORTAL_USER') {
       return <RedirectTo to="/app/overview" />;
     }
-    let content: React.ReactNode = <SupplierDashboardPage />;
-    const poMatch = matchRoute('/supplier/purchase-orders/:id', pathname) || matchRoute('/supplier/purchase-orders/:id/confirmation', pathname);
-    if (pathname === '/supplier/dashboard') content = <SupplierDashboardPage />;
-    else if (poMatch) content = <SupplierPurchaseOrdersPage poId={poMatch.id} />;
-    else if (pathname.startsWith('/supplier/purchase-orders')) content = <SupplierPurchaseOrdersPage />;
-    else if (pathname.startsWith('/supplier/corrective-actions')) content = <SupplierCorrectiveActionsPage />;
-    else if (pathname === '/supplier/profile') content = <SupplierProfilePage />;
+    let content: React.ReactNode = (
+      <NotFoundPage fallbackRoute="/supplier/dashboard" fallbackLabel="Return to Supplier Dashboard" />
+    );
+    const poMatch =
+      matchRoute('/supplier/purchase-orders/:id', pathname) ||
+      matchRoute('/supplier/purchase-orders/:id/confirmation', pathname);
+    const carMatch = matchRoute('/supplier/corrective-actions/:id', pathname);
+
+    if (pathname === '/supplier' || pathname === '/supplier/dashboard') {
+      content = <SupplierDashboardPage />;
+    } else if (poMatch) {
+      content = <SupplierPurchaseOrdersPage poId={poMatch.id} />;
+    } else if (pathname === '/supplier/purchase-orders') {
+      content = <SupplierPurchaseOrdersPage />;
+    } else if (carMatch) {
+      content = <SupplierCorrectiveActionsPage actionId={carMatch.id} />;
+    } else if (pathname === '/supplier/corrective-actions') {
+      content = <SupplierCorrectiveActionsPage />;
+    } else if (pathname === '/supplier/profile') {
+      content = <SupplierProfilePage />;
+    }
     return <SupplierPortalShell>{content}</SupplierPortalShell>;
   }
 
@@ -98,62 +130,325 @@ function AppRouterView() {
       return <RedirectTo to="/supplier/dashboard" />;
     }
 
+    const fcDetail = matchRoute('/app/demand/forecasts/:id', pathname);
+    const doDetail = matchRoute('/app/demand/dealer-orders/:id', pathname);
     const dpDetail = matchRoute('/app/demand/plans/:id', pathname);
-    const mrpDetail = matchRoute('/app/production/mrp-runs/:id', pathname);
-    const shpDetail = matchRoute('/app/logistics/shipments/:id', pathname) ||
-      matchRoute('/app/logistics/shipments/:id/tracking', pathname) ||
-      matchRoute('/app/logistics/shipments/:id/pod', pathname);
 
-    let view: React.ReactNode = <OverviewPage />;
+    const supDetail = matchRoute('/app/procurement/suppliers/:id', pathname);
+    const assessDetail = matchRoute('/app/procurement/assessments/:id', pathname);
+    const prDetail = matchRoute('/app/procurement/purchase-requests/:id', pathname);
+    const poDetail = matchRoute('/app/procurement/purchase-orders/:id', pathname);
+
+    const prodPlanDetail = matchRoute('/app/production/plans/:id', pathname);
+    const mrpDetail = matchRoute('/app/production/mrp-runs/:id', pathname);
+    const prodOrderDetail = matchRoute('/app/production/orders/:id', pathname);
+
+    const shpOverview = matchRoute('/app/logistics/shipments/:id', pathname);
+    const shpTracking = matchRoute('/app/logistics/shipments/:id/tracking', pathname);
+    const shpPod = matchRoute('/app/logistics/shipments/:id/pod', pathname);
+
+    const importBatchDetail = matchRoute('/app/data/imports/:id', pathname);
+    const reportSectionMatch = matchRoute('/app/reports/:section', pathname);
+
+    let view: React.ReactNode = (
+      <NotFoundPage fallbackRoute="/app/overview" fallbackLabel="Return to Overview" />
+    );
 
     if (pathname === '/app/overview' || pathname === '/app') {
       view = <OverviewPage />;
+    } else if (pathname === '/app/profile') {
+      view = <ProfilePage />;
     } else if (pathname === '/app/approvals') {
       view = hasPermission('approvals.read') ? <CentralApprovalsPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/reports')) {
+    } else if (pathname === '/app/reports') {
       view = hasPermission('reports.read') ? <ReportsAndOicaPage /> : <ForbiddenView target="/app/overview" />;
+    } else if (reportSectionMatch && REPORT_SECTIONS.has(reportSectionMatch.section)) {
+      view = hasPermission('reports.read') ? (
+        <ReportsAndOicaPage focusSection={reportSectionMatch.section} />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
     } else if (pathname === '/app/demand/sales' || pathname === '/app/demand/regional-analysis') {
       view = hasPermission('demand.read') ? <DemandSalesPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/demand/forecasts')) {
-      view = hasPermission('demand.read') ? <DemandForecastsPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (dpDetail || pathname === '/app/demand/plans' || pathname === '/app/demand/dealer-orders') {
-      view = hasPermission('demand.read') ? <DemandPlansAndOrdersPage detailPlanId={dpDetail?.id} /> : <ForbiddenView target="/app/overview" />;
-    } else if (
-      pathname.startsWith('/app/procurement/suppliers') ||
-      pathname.startsWith('/app/procurement/assessments') ||
-      pathname.startsWith('/app/procurement/corrective-actions')
-    ) {
-      view = hasPermission('procurement.read') ? <SuppliersAndAssessmentsPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/procurement')) {
-      view = hasPermission('procurement.read') ? <ProcurementOrdersPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/production/orders')) {
-      view = hasPermission('production.read') ? <ProductionOrdersPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/production')) {
-      view = hasPermission('production.read') ? <ProductionPlansAndMrpPage detailMrpId={mrpDetail?.id} /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/inventory/goods-receipts') || pathname.startsWith('/app/inventory/transfers')) {
-      view = hasPermission('inventory.read') ? <GoodsReceiptsAndTransfersPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/inventory')) {
-      view = hasPermission('inventory.read') ? <InventoryBalancesAndLedgerPage /> : <ForbiddenView target="/app/overview" />;
-    } else if (shpDetail || pathname.startsWith('/app/logistics')) {
-      view = hasPermission('logistics.read') ? <LogisticsShipmentsPage detailShipmentId={shpDetail?.id} /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/data')) {
-      view = hasPermission('data.read') ? <DataGovernancePage /> : <ForbiddenView target="/app/overview" />;
-    } else if (pathname.startsWith('/app/admin')) {
-      view = hasPermission('admin.users', 'audit.read') ? <AdminPage /> : <ForbiddenView target="/app/overview" />;
+    } else if (fcDetail || pathname === '/app/demand/forecasts') {
+      view = hasPermission('demand.read') ? (
+        <DemandForecastsPage detailForecastId={fcDetail?.id} />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (doDetail || pathname === '/app/demand/dealer-orders') {
+      view = hasPermission('demand.read') ? (
+        <DemandPlansAndOrdersPage detailOrderId={doDetail?.id} />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (dpDetail || pathname === '/app/demand/plans' || pathname === '/app/demand') {
+      view = hasPermission('demand.read') ? (
+        <DemandPlansAndOrdersPage detailPlanId={dpDetail?.id} />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (supDetail || pathname === '/app/procurement/suppliers') {
+      view = hasPermission('procurement.read') ? (
+        <SuppliersAndAssessmentsPage detailSupplierId={supDetail?.id} initialSection="suppliers" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (assessDetail || pathname === '/app/procurement/assessments') {
+      view = hasPermission('procurement.read') ? (
+        <SuppliersAndAssessmentsPage detailAssessmentId={assessDetail?.id} initialSection="assessments" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/procurement/corrective-actions') {
+      view = hasPermission('procurement.read') ? (
+        <SuppliersAndAssessmentsPage initialSection="corrective-actions" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (prDetail || pathname === '/app/procurement/purchase-requests') {
+      view = hasPermission('procurement.read') ? (
+        <ProcurementOrdersPage detailPrId={prDetail?.id} initialSection="requests" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (poDetail || pathname === '/app/procurement/purchase-orders' || pathname === '/app/procurement') {
+      view = hasPermission('procurement.read') ? (
+        <ProcurementOrdersPage detailPoId={poDetail?.id} initialSection="orders" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/procurement/confirmations') {
+      view = hasPermission('procurement.read') ? (
+        <ProcurementOrdersPage initialSection="confirmations" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/procurement/receipts') {
+      view = hasPermission('procurement.read') ? (
+        <ProcurementOrdersPage initialSection="receipts" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (prodOrderDetail || pathname === '/app/production/orders') {
+      view = hasPermission('production.read') ? (
+        <ProductionOrdersPage detailOrderId={prodOrderDetail?.id} />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/production') {
+      view = hasPermission('production.read') ? (
+        <ProductionPlansAndMrpPage initialSection="overview" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/production/factories') {
+      view = hasPermission('production.read') ? (
+        <ProductionPlansAndMrpPage initialSection="factories" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/production/capacity-scenarios') {
+      view = hasPermission('production.read') ? (
+        <ProductionPlansAndMrpPage initialSection="capacity" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (prodPlanDetail || pathname === '/app/production/plans') {
+      view = hasPermission('production.read') ? (
+        <ProductionPlansAndMrpPage detailPlanId={prodPlanDetail?.id} initialSection="plans" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/production/bom') {
+      view = hasPermission('production.read') ? (
+        <ProductionPlansAndMrpPage initialSection="bom" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (mrpDetail || pathname === '/app/production/mrp-runs') {
+      view = hasPermission('production.read') ? (
+        <ProductionPlansAndMrpPage detailMrpId={mrpDetail?.id} initialSection="mrp" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/production/shortages') {
+      view = hasPermission('production.read') ? (
+        <ProductionPlansAndMrpPage initialSection="shortages" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory') {
+      view = hasPermission('inventory.read') ? (
+        <InventoryBalancesAndLedgerPage initialSection="overview" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/warehouses') {
+      view = hasPermission('inventory.read') ? (
+        <InventoryBalancesAndLedgerPage initialSection="warehouses" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/balances') {
+      view = hasPermission('inventory.read') ? (
+        <InventoryBalancesAndLedgerPage initialSection="balances" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/ledger' || pathname === '/app/inventory/goods-issues') {
+      view = hasPermission('inventory.read') ? (
+        <InventoryBalancesAndLedgerPage initialSection="ledger" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/stock-policies') {
+      view = hasPermission('inventory.read') ? (
+        <InventoryBalancesAndLedgerPage initialSection="stock-policies" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/alerts') {
+      view = hasPermission('inventory.read') ? (
+        <InventoryBalancesAndLedgerPage initialSection="alerts" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/goods-receipts' || pathname === '/app/inventory/receipts') {
+      view = hasPermission('inventory.read') ? (
+        <GoodsReceiptsAndTransfersPage initialSection="goods-receipts" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/transfers') {
+      view = hasPermission('inventory.read') ? (
+        <GoodsReceiptsAndTransfersPage initialSection="transfers" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/inventory/dealer-stock-swap') {
+      view = hasPermission('inventory.read') ? (
+        <GoodsReceiptsAndTransfersPage initialSection="dealer-stock-swap" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (shpTracking) {
+      view = hasPermission('logistics.read') ? (
+        <LogisticsShipmentsPage detailShipmentId={shpTracking.id} subTab="tracking" initialSection="shipments" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (shpPod) {
+      view = hasPermission('logistics.read') ? (
+        <LogisticsShipmentsPage detailShipmentId={shpPod.id} subTab="pod" initialSection="shipments" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (shpOverview) {
+      view = hasPermission('logistics.read') ? (
+        <LogisticsShipmentsPage detailShipmentId={shpOverview.id} subTab="overview" initialSection="shipments" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/logistics') {
+      view = hasPermission('logistics.read') ? (
+        <LogisticsShipmentsPage initialSection="overview" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/logistics/allocations') {
+      view = hasPermission('logistics.read') ? (
+        <LogisticsShipmentsPage initialSection="allocations" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/logistics/shipments') {
+      view = hasPermission('logistics.read') ? (
+        <LogisticsShipmentsPage initialSection="shipments" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/logistics/route-scenarios') {
+      view = hasPermission('logistics.read') ? (
+        <LogisticsShipmentsPage initialSection="routes" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (importBatchDetail) {
+      view = hasPermission('data.read') ? (
+        <DataGovernancePage initialSection="imports" detailBatchId={importBatchDetail.id} />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/data' || pathname === '/app/data/sources') {
+      view = hasPermission('data.read') ? <DataGovernancePage initialSection="sources" /> : <ForbiddenView target="/app/overview" />;
+    } else if (pathname === '/app/data/imports') {
+      view = hasPermission('data.read') ? <DataGovernancePage initialSection="imports" /> : <ForbiddenView target="/app/overview" />;
+    } else if (pathname === '/app/data/quality') {
+      view = hasPermission('data.read') ? <DataGovernancePage initialSection="quality" /> : <ForbiddenView target="/app/overview" />;
+    } else if (pathname === '/app/data/lineage') {
+      view = hasPermission('data.read') ? <DataGovernancePage initialSection="lineage" /> : <ForbiddenView target="/app/overview" />;
+    } else if (pathname === '/app/data/parameters') {
+      view = hasPermission('data.read') ? <DataGovernancePage initialSection="parameters" /> : <ForbiddenView target="/app/overview" />;
+    } else if (pathname === '/app/admin' || pathname === '/app/admin/users') {
+      view = hasPermission('admin.users', 'audit.read') ? (
+        <AdminPage initialSection="users" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/admin/roles') {
+      view = hasPermission('admin.users', 'audit.read') ? (
+        <AdminPage initialSection="roles" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/admin/master-data') {
+      view = hasPermission('admin.users', 'audit.read') ? (
+        <AdminPage initialSection="master-data" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/admin/workflow-settings') {
+      view = hasPermission('admin.users', 'audit.read') ? (
+        <AdminPage initialSection="workflow-settings" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/admin/audit-logs') {
+      view = hasPermission('admin.users', 'audit.read') ? (
+        <AdminPage initialSection="audit-logs" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
+    } else if (pathname === '/app/admin/system-settings') {
+      view = hasPermission('admin.users', 'audit.read') ? (
+        <AdminPage initialSection="system-settings" />
+      ) : (
+        <ForbiddenView target="/app/overview" />
+      );
     }
 
     return <AppShell>{view}</AppShell>;
   }
 
-  return <PublicLandingPage />;
+  return (
+    <div className="min-h-screen bg-[#F4F7FC] p-6">
+      <NotFoundPage
+        fallbackRoute={user.roleCode === 'SUPPLIER_PORTAL_USER' ? '/supplier/dashboard' : '/app/overview'}
+        fallbackLabel="Return to Workspace"
+      />
+    </div>
+  );
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <RouterProvider>
-        <AppRouterView />
-      </RouterProvider>
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <RouterProvider>
+          <AppRouterView />
+        </RouterProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

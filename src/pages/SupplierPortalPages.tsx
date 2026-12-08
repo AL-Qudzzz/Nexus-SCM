@@ -13,6 +13,7 @@ import {
   PageHeader,
   StatusBadge,
 } from '../components/ui/Primitives.tsx';
+import { AccountSecurityPanel, AttachmentsPanel } from '../components/ui/EntityExtensions.tsx';
 
 export function SupplierPortalShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
@@ -103,7 +104,9 @@ export function SupplierDashboardPage() {
             {data.correctiveActions.map((c: any) => (
               <div key={c.action_id} className="py-3 flex items-center justify-between text-xs">
                 <div>
-                  <div className="font-mono font-bold text-[#0F172A]">{c.action_number}</div>
+                  <Link to={`/supplier/corrective-actions/${c.action_id}`} className="font-mono font-bold text-[#3979C9] hover:underline">
+                    {c.action_number}
+                  </Link>
                   <div className="text-[#475569] mt-0.5">{c.title}</div>
                 </div>
                 <StatusBadge status={c.status} />
@@ -129,10 +132,20 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
         .then((po) => {
           setSelected(po);
           if (po?.lines?.[0]) {
-            setConfForm((prev) => ({ ...prev, poLineId: po.lines[0].po_line_id, confirmedQty: po.lines[0].ordered_qty }));
+            setConfForm((prev) => {
+              const currentValid = (po.lines || []).find((l: any) => l.po_line_id === prev.poLineId);
+              const line = currentValid || po.lines[0];
+              return {
+                ...prev,
+                poLineId: line.po_line_id,
+                confirmedQty: Math.max(0, Number(line.ordered_qty) - Number(line.received_qty || 0)),
+              };
+            });
           }
         })
         .catch((e) => setMsg({ tone: 'error', text: e.message }));
+    } else {
+      setSelected(null);
     }
   };
 
@@ -198,6 +211,27 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
               <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
                 <PackageCheck className="w-4 h-4 text-[#3979C9]" /> Submit Inbound Confirmation
               </div>
+              <div>
+                <label className="block font-semibold mb-1">PO Line Item</label>
+                <select
+                  value={confForm.poLineId}
+                  onChange={(e) => {
+                    const line = (selected.lines || []).find((l: any) => l.po_line_id === e.target.value);
+                    setConfForm({
+                      ...confForm,
+                      poLineId: e.target.value,
+                      confirmedQty: line ? Math.max(0, Number(line.ordered_qty) - Number(line.received_qty || 0)) : confForm.confirmedQty,
+                    });
+                  }}
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                >
+                  {(selected.lines || []).map((l: any) => (
+                    <option key={l.po_line_id} value={l.po_line_id}>
+                      {l.part_code} — {l.part_name} (Ordered {l.ordered_qty}, Received {l.received_qty})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">Confirmation Type</label>
@@ -224,6 +258,14 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
                 <CheckCircle2 className="w-3.5 h-3.5" /> Submit Confirmation
               </Button>
             </form>
+          </div>
+          <div className="mt-5">
+            <AttachmentsPanel
+              entityType="PURCHASE_ORDER"
+              entityId={selected.po_id}
+              canUpload={true}
+              title="Delivery Documents & Packing Slips"
+            />
           </div>
         </Card>
       )}
@@ -262,7 +304,7 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
   );
 }
 
-export function SupplierCorrectiveActionsPage() {
+export function SupplierCorrectiveActionsPage({ actionId }: { actionId?: string }) {
   const [cars, setCars] = useState<any[]>([]);
   const [responseMap, setResponseMap] = useState<Record<string, { text: string; ref: string }>>({});
   const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
@@ -274,10 +316,10 @@ export function SupplierCorrectiveActionsPage() {
     load();
   }, []);
 
-  const submitCar = async (actionId: string) => {
-    const entry = responseMap[actionId];
+  const submitCar = async (targetActionId: string) => {
+    const entry = responseMap[targetActionId];
     try {
-      await apiFetch(`/supplier-portal/corrective-actions/${actionId}/submit`, {
+      await apiFetch(`/supplier-portal/corrective-actions/${targetActionId}/submit`, {
         method: 'POST',
         body: { responseText: entry?.text || '', evidenceReference: entry?.ref || 'SOP-UPLOAD-2026' },
       });
@@ -288,13 +330,25 @@ export function SupplierCorrectiveActionsPage() {
     }
   };
 
+  const visibleCars = actionId ? cars.filter((c) => c.action_id === actionId) : cars;
+
   return (
     <div className="space-y-6">
-      <PageHeader title="Corrective Actions" subtitle="Submit root-cause responses and supporting evidence for assigned findings." />
+      <PageHeader
+        title="Corrective Actions"
+        subtitle="Submit root-cause responses and supporting evidence for assigned findings."
+        actions={
+          actionId ? (
+            <Link to="/supplier/corrective-actions" className="text-xs font-semibold text-[#3979C9] hover:underline">
+              ← View All Corrective Actions
+            </Link>
+          ) : undefined
+        }
+      />
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
       <div className="space-y-4">
-        {cars.map((c) => (
+        {visibleCars.map((c) => (
           <Card key={c.action_id} title={`${c.action_number} — ${c.title}`} subtitle={`Due ${c.due_date} · Assessment ${c.assessment_number}`} action={<StatusBadge status={c.status} />}>
             <p className="text-xs text-[#475569] mb-4">{c.description}</p>
             {['OPEN', 'ASSIGNED', 'REJECTED'].includes(c.status) ? (
@@ -324,6 +378,15 @@ export function SupplierCorrectiveActionsPage() {
                 <strong>Submitted Response:</strong> {c.supplier_response} ({c.evidence_reference})
               </div>
             )}
+            <div className="mt-3">
+              <AttachmentsPanel
+                entityType="CORRECTIVE_ACTION"
+                entityId={c.action_id}
+                canUpload={true}
+                compact={true}
+                title="Evidence Attachments"
+              />
+            </div>
           </Card>
         ))}
       </div>
@@ -352,6 +415,10 @@ export function SupplierProfilePage() {
           <ShieldAlert className="w-4 h-4 text-[#3979C9]" />
           <span>Your portal access is isolated to your assigned orders and corrective actions.</span>
         </div>
+      </Card>
+
+      <Card title="Account Security & Active Sessions" subtitle="Manage your display name, password, and active sessions.">
+        <AccountSecurityPanel />
       </Card>
     </div>
   );

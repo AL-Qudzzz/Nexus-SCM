@@ -1,0 +1,13 @@
+# Feature Status Tracker — Production Hardening Complete
+
+| Module | Feature / Screen | Current Status | Verification Evidence |
+| --- | --- | --- | --- |
+| Public & Auth | Landing, About, Access Guide, Login, Reset Password, Profile (`/app/profile`), Sessions | **Complete (P0)** | `PATCH /auth/me`, `/auth/sessions`, single-use reset tokens, `NODE_ENV=production` demo lock tested in `api.test.ts`. |
+| Shell & Navigation | AppShell, Collapsible Sidebar, Dynamic Breadcrumbs, Search, Notifications + Mark All Read, 404/ErrorBoundary | **Complete (P0)** | Route coverage aligned 100% to `docs/APP-FLOW.md`; `POST /notifications/read-all` verified. |
+| M1 Demand | Sales Analytics, Forecasts + Backtest, Dealer Orders + Multi-line Draft Edit, Demand Plans + Versioned `REVISE`, P1 TOSS Recommendations | **Complete (P0 + P1)** | `rules.test.ts` + `api.test.ts` full Demand -> Production release gate tests pass. |
+| M2 Procurement | Suppliers & Eligibility CRUD, Assessments + Draft Edit, CAPA + Attachments, Multi-line PR/PO, Supplier Portal Multi-line Confirmation, P1 KPIs | **Complete (P0 + P1)** | Multi-line PO line-item confirmation selector, supplier tenant isolation (`403`), and `INELIGIBLE_SUPPLIER_PART` (`409`) verified. |
+| M3 Production | Factories, Capacity Scenarios, BOM Revisions + Component Edit, Rolling Production Plans, Immutable MRP Runs, Shortages, Mfg Order Lifecycle, P1 Attainment | **Complete (P0 + P1)** | `RELEASE -> START -> PROGRESS -> HOLD -> RESUME -> ISSUE_MATERIALS -> COMPLETE` + duplicate issue block verified. |
+| M4 Inventory | Warehouse Master, Stock Balances, Immutable Ledger + Reversal, Physical GRN, Standalone GI, Transfers, Policies, Alerts, P1 Dealer Swaps | **Complete (P0 + P1)** | Atomic stock math, ledger reconciliation = 100%, regional scope (`403`), and `ConfirmModal` gates verified. |
+| M5 Logistics | Allocations + Approval Gate, Shipments, Route Scenarios, Dispatch, Ordered Tracking, Partial/Full POD + Attachments, P1 CO2e | **Complete (P0 + P1)** | `DISPATCH`, out-of-order tracking (`409`), over-POD (`409`), and shipment sub-routes verified. |
+| Governance & Admin | Reports & OICA Isolation, 9-sheet `TS202609` Parser, Snapshot Reconciliation, Lineage Explorer, Traceability Modal, Users/Roles/Master Data/Settings/Audit | **Complete (P0 + P1)** | XLSX validation/publish, `snapshot_reconciliations` labels, and cross-module `workflow/traceability` verified. |
+| Infrastructure | Live Supabase PostgreSQL (`pg`), Supabase Private Storage (`storageService`), Async Transactions & Idempotency | **Complete** | Non-destructive live Supabase PostgreSQL integrity test and idempotency conflict (`409`) verified. |

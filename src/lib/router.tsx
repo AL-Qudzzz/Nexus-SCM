@@ -57,11 +57,13 @@ export function useRouter() {
 export function Link({
   to,
   className = '',
+  title,
   children,
   onClick,
 }: {
   to: string;
   className?: string;
+  title?: string;
   children: React.ReactNode;
   onClick?: () => void;
 }) {
@@ -69,6 +71,7 @@ export function Link({
   return (
     <a
       href={to}
+      title={title}
       className={className}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

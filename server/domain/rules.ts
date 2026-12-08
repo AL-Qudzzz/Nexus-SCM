@@ -11,7 +11,8 @@ export type DemandPlanStatus =
   | 'APPROVED'
   | 'RELEASED_TO_PRODUCTION'
   | 'REJECTED'
-  | 'REVISED';
+  | 'REVISED'
+  | 'CANCELLED';
 
 export type MrpStatus = 'AVAILABLE' | 'ON_ORDER' | 'SHORTAGE';
 
@@ -157,12 +158,13 @@ export function runBaselineForecast(params: {
  * Only RELEASED_TO_PRODUCTION is eligible.
  */
 const DEMAND_PLAN_TRANSITIONS: Record<DemandPlanStatus, DemandPlanStatus[]> = {
-  DRAFT: ['UNDER_REVIEW'],
-  UNDER_REVIEW: ['APPROVED', 'REJECTED', 'REVISED'],
+  DRAFT: ['UNDER_REVIEW', 'CANCELLED'],
+  UNDER_REVIEW: ['APPROVED', 'REJECTED', 'REVISED', 'CANCELLED'],
   APPROVED: ['RELEASED_TO_PRODUCTION', 'REVISED'],
   RELEASED_TO_PRODUCTION: ['REVISED'],
-  REJECTED: ['REVISED'],
+  REJECTED: ['REVISED', 'CANCELLED'],
   REVISED: [],
+  CANCELLED: [],
 };
 
 export function assertDemandPlanTransition(from: DemandPlanStatus, to: DemandPlanStatus): void {

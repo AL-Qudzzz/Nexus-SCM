@@ -1,21 +1,37 @@
 import 'dotenv/config';
+import dotenv from 'dotenv';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+
+dotenv.config({ path: '.env.local', override: false });
 import express from 'express';
-import { createDatabase } from './server/db/connection.ts';
+import { createPgDatabase, createSqliteDatabase, type DbClient } from './server/db/connection.ts';
+import { hasPostgresConfigured } from './server/db/pgPool.ts';
 import { applyMigrations } from './server/db/schema.ts';
 import { seedDatabase } from './server/db/seed.ts';
 import { createApiRouter } from './server/routes/api.ts';
 
-export function createServerApp(options?: { dbPath?: string; uploadDir?: string }) {
-  const dbPath = options?.dbPath || process.env.DB_PATH || './data/scm_nexus.db';
+export async function createServerApp(options?: {
+  dbPath?: string;
+  uploadDir?: string;
+  useSqliteMemory?: boolean;
+}) {
   const uploadDir = options?.uploadDir || process.env.UPLOAD_DIR || './data/uploads';
 
-  const db = createDatabase(dbPath);
-  applyMigrations(db);
-  seedDatabase(db);
+  let db: DbClient;
+  if (options?.useSqliteMemory) {
+    db = createSqliteDatabase(':memory:');
+  } else if (!options?.dbPath && hasPostgresConfigured()) {
+    db = createPgDatabase();
+  } else {
+    const dbPath = options?.dbPath || process.env.DB_PATH || './data/scm_nexus.db';
+    db = createSqliteDatabase(dbPath);
+  }
+
+  await applyMigrations(db);
+  await seedDatabase(db);
 
   const app = express();
   app.set('trust proxy', 1);
@@ -29,7 +45,7 @@ export function createServerApp(options?: { dbPath?: string; uploadDir?: string 
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
-  const { app } = createServerApp();
+  const { app, db } = await createServerApp();
   const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
 
@@ -58,7 +74,7 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`SCM Nexus listening on http://0.0.0.0:${PORT}`);
+    console.log(`SCM Nexus (${db.engine}) listening on http://0.0.0.0:${PORT}`);
   });
 }
 

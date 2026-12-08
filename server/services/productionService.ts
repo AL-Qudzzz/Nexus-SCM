@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../db/adapter.ts';
 import type { AuthUser } from './authService.ts';
 import { AppError, newId, nextDocNumber, nowIso } from './helpers.ts';
 import { createApprovalRequest, notifyRole, recordAuditLog, recordWorkflowEvent } from './workflowService.ts';
@@ -6,95 +6,83 @@ import { enqueueBackgroundJob } from './workerService.ts';
 import { evaluateMrpRequirement, isDemandPlanEligibleForProduction, type DemandPlanStatus } from '../domain/rules.ts';
 import { postGoodsIssue } from './inventoryService.ts';
 import { withTransaction } from '../db/connection.ts';
+import { assertFactoryScope, assertRegionScope, assertWarehouseScope, isGlobalScope } from './scopePolicy.ts';
 
-export function listProductionWorkspace(db: DatabaseSync) {
-  const factories = db
-    .prepare(
-      `SELECT f.*, r.region_code, r.region_name
-       FROM factories f
-       JOIN regions r ON r.region_id = f.region_id
-       ORDER BY f.factory_code ASC`
-    )
-    .all();
+export async function listProductionWorkspace(db: DbClient, actor?: AuthUser) {
+  const regWhere = actor && !isGlobalScope(actor) ? 'WHERE upper(r.region_code) = upper(?)' : '';
+  const regArgs = actor && !isGlobalScope(actor) ? [actor.regionScope!] : [];
 
-  const capacityScenarios = db
-    .prepare(
-      `SELECT c.*, f.factory_code, f.factory_name, m.model_code, m.model_name
-       FROM factory_capacity_scenarios c
-       JOIN factories f ON f.factory_id = c.factory_id
-       JOIN vehicle_models_demo m ON m.model_id = c.model_id
-       ORDER BY c.period_code DESC`
-    )
-    .all();
+  const factories = await db.all(
+    `SELECT f.*, r.region_code, r.region_name
+     FROM factories f
+     JOIN regions r ON r.region_id = f.region_id
+     ${regWhere}
+     ORDER BY f.factory_code ASC`,
+    ...regArgs
+  );
 
-  const boms = db
-    .prepare(
-      `SELECT b.*, m.model_code, m.model_name
-       FROM bom_headers b
-       JOIN vehicle_models_demo m ON m.model_id = b.model_id
-       ORDER BY m.model_code ASC, b.revision DESC`
-    )
-    .all() as (Record<string, unknown> & { bom_id: string })[];
+  const capacityScenarios = await db.all(
+    `SELECT c.*, f.factory_code, f.factory_name, m.model_code, m.model_name
+     FROM factory_capacity_scenarios c
+     JOIN factories f ON f.factory_id = c.factory_id
+     JOIN vehicle_models_demo m ON m.model_id = c.model_id
+     ORDER BY c.period_code DESC, c.scenario_code ASC`
+  );
 
-  const bomItems = db
-    .prepare(
-      `SELECT bi.*, p.part_code, p.part_name, p.category
-       FROM bom_items bi
-       JOIN parts_demo p ON p.part_id = bi.part_id`
-    )
-    .all() as (Record<string, unknown> & { bom_id: string })[];
+  const boms = await db.all<Record<string, unknown> & { bom_id: string }>(
+    `SELECT b.*, m.model_code, m.model_name
+     FROM bom_headers b
+     JOIN vehicle_models_demo m ON m.model_id = b.model_id
+     ORDER BY m.model_code ASC, b.revision DESC`
+  );
 
-  const plans = db
-    .prepare(
-      `SELECT pp.*, dp.plan_number as demand_plan_number, dp.status as demand_plan_status,
-              f.factory_code, f.factory_name, cs.scenario_code, cs.capacity_units
-       FROM production_plans pp
-       JOIN demand_plans dp ON dp.demand_plan_id = pp.demand_plan_id
-       JOIN factories f ON f.factory_id = pp.factory_id
-       JOIN factory_capacity_scenarios cs ON cs.scenario_id = pp.capacity_scenario_id
-       ORDER BY pp.created_at DESC`
-    )
-    .all() as (Record<string, unknown> & { production_plan_id: string })[];
+  const bomItems = await db.all<Record<string, unknown> & { bom_id: string }>(
+    `SELECT bi.*, p.part_code, p.part_name, p.category
+     FROM bom_items bi
+     JOIN parts_demo p ON p.part_id = bi.part_id`
+  );
 
-  const planLines = db
-    .prepare(
-      `SELECT l.*, m.model_code, m.model_name
-       FROM production_plan_lines l
-       JOIN vehicle_models_demo m ON m.model_id = l.model_id`
-    )
-    .all() as (Record<string, unknown> & { production_plan_id: string })[];
+  const plans = await db.all<Record<string, unknown> & { production_plan_id: string }>(
+    `SELECT pp.*, dp.plan_number as demand_plan_number, dp.status as demand_plan_status,
+            f.factory_code, f.factory_name, cs.scenario_code, cs.capacity_units
+     FROM production_plans pp
+     JOIN demand_plans dp ON dp.demand_plan_id = pp.demand_plan_id
+     JOIN factories f ON f.factory_id = pp.factory_id
+     JOIN factory_capacity_scenarios cs ON cs.scenario_id = pp.capacity_scenario_id
+     ORDER BY pp.created_at DESC`
+  );
 
-  const mrpRuns = db
-    .prepare(
-      `SELECT mr.*, pp.plan_number as production_plan_number, u.display_name as run_by_name
-       FROM mrp_runs mr
-       JOIN production_plans pp ON pp.production_plan_id = mr.production_plan_id
-       LEFT JOIN users u ON u.user_id = mr.run_by
-       ORDER BY mr.run_at DESC`
-    )
-    .all();
+  const planLines = await db.all<Record<string, unknown> & { production_plan_id: string }>(
+    `SELECT l.*, m.model_code, m.model_name
+     FROM production_plan_lines l
+     JOIN vehicle_models_demo m ON m.model_id = l.model_id`
+  );
 
-  const orders = db
-    .prepare(
-      `SELECT po.*, pp.plan_number as production_plan_number, m.model_code, m.model_name, f.factory_code, f.factory_name
-       FROM production_orders po
-       JOIN production_plans pp ON pp.production_plan_id = po.production_plan_id
-       JOIN vehicle_models_demo m ON m.model_id = po.model_id
-       JOIN factories f ON f.factory_id = po.factory_id
-       ORDER BY po.created_at DESC`
-    )
-    .all();
+  const mrpRuns = await db.all(
+    `SELECT mr.*, pp.plan_number as production_plan_number, u.display_name as run_by_name
+     FROM mrp_runs mr
+     JOIN production_plans pp ON pp.production_plan_id = mr.production_plan_id
+     LEFT JOIN users u ON u.user_id = mr.run_by
+     ORDER BY mr.run_at DESC`
+  );
 
-  const fgRefs = db
-    .prepare(
-      `SELECT fg.*, po.order_number as production_order_number, m.model_code, m.model_name, w.warehouse_code
-       FROM fg_receipt_references fg
-       JOIN production_orders po ON po.production_order_id = fg.production_order_id
-       JOIN vehicle_models_demo m ON m.model_id = fg.model_id
-       JOIN warehouses_demo w ON w.warehouse_id = fg.target_warehouse_id
-       ORDER BY fg.created_at DESC`
-    )
-    .all();
+  const orders = await db.all(
+    `SELECT po.*, pp.plan_number as production_plan_number, m.model_code, m.model_name, f.factory_code, f.factory_name
+     FROM production_orders po
+     JOIN production_plans pp ON pp.production_plan_id = po.production_plan_id
+     JOIN vehicle_models_demo m ON m.model_id = po.model_id
+     JOIN factories f ON f.factory_id = po.factory_id
+     ORDER BY po.created_at DESC`
+  );
+
+  const fgRefs = await db.all(
+    `SELECT fg.*, po.order_number as production_order_number, m.model_code, m.model_name, w.warehouse_code
+     FROM fg_receipt_references fg
+     JOIN production_orders po ON po.production_order_id = fg.production_order_id
+     JOIN vehicle_models_demo m ON m.model_id = fg.model_id
+     JOIN warehouses_demo w ON w.warehouse_id = fg.target_warehouse_id
+     ORDER BY fg.created_at DESC`
+  );
 
   return {
     factories,
@@ -107,8 +95,328 @@ export function listProductionWorkspace(db: DatabaseSync) {
   };
 }
 
-export function createProductionPlan(
-  db: DatabaseSync,
+export async function createFactory(
+  db: DbClient,
+  params: {
+    factoryCode: string;
+    factoryName: string;
+    regionId: string;
+    locationLabel: string;
+    processScope: string;
+    actor: AuthUser;
+    requestId: string;
+  }
+) {
+  await assertRegionScope(db, params.actor, params.regionId, 'factory');
+  if (!params.factoryCode?.trim() || !params.factoryName?.trim()) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Factory code and name are required.');
+  }
+  return withTransaction(db, async () => {
+    const dup = await db.get('SELECT factory_id FROM factories WHERE upper(factory_code) = upper(?)', params.factoryCode.trim());
+    if (dup) throw new AppError(409, 'DUPLICATE_CODE', `Factory ${params.factoryCode} already exists.`);
+    const factoryId = newId('FAC');
+    await db.run(
+      `INSERT INTO factories (factory_id, factory_code, factory_name, region_id, location_label, process_scope, status, data_status, is_synthetic)
+       VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
+      factoryId,
+      params.factoryCode.trim().toUpperCase(),
+      params.factoryName.trim(),
+      params.regionId,
+      params.locationLabel?.trim() || 'Japan',
+      params.processScope?.trim() || 'Final Assembly'
+    );
+
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'FACTORY_CREATED',
+      entityType: 'FACTORY',
+      entityId: factoryId,
+      after: { factoryCode: params.factoryCode.trim().toUpperCase() },
+      requestId: params.requestId,
+    });
+    return db.get('SELECT * FROM factories WHERE factory_id = ?', factoryId);
+  });
+}
+
+export async function updateFactory(
+  db: DbClient,
+  params: { factoryId: string; factoryName?: string; locationLabel?: string; processScope?: string; status?: 'ACTIVE' | 'INACTIVE'; actor: AuthUser; requestId: string }
+) {
+  await assertFactoryScope(db, params.actor, params.factoryId);
+  return withTransaction(db, async () => {
+    const f = await db.get<{
+      factory_id: string;
+      factory_name: string;
+      location_label: string;
+      process_scope: string;
+      status: string;
+    }>('SELECT * FROM factories WHERE factory_id = ?', params.factoryId);
+    if (!f) throw new AppError(404, 'NOT_FOUND', 'Factory not found.');
+    await db.run(
+      'UPDATE factories SET factory_name = ?, location_label = ?, process_scope = ?, status = ? WHERE factory_id = ?',
+      params.factoryName?.trim() || f.factory_name,
+      params.locationLabel?.trim() || f.location_label,
+      params.processScope?.trim() || f.process_scope,
+      params.status ?? f.status,
+      f.factory_id
+    );
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'FACTORY_UPDATED',
+      entityType: 'FACTORY',
+      entityId: f.factory_id,
+      requestId: params.requestId,
+    });
+    return db.get('SELECT * FROM factories WHERE factory_id = ?', f.factory_id);
+  });
+}
+
+export async function createCapacityScenario(
+  db: DbClient,
+  params: {
+    scenarioCode: string;
+    factoryId: string;
+    modelId: string;
+    periodCode: string;
+    capacityUnits: number;
+    shiftsPerDay?: number;
+    plannedDowntimeHours?: number;
+    notes?: string;
+    actor: AuthUser;
+    requestId: string;
+  }
+) {
+  await assertFactoryScope(db, params.actor, params.factoryId);
+  if (!params.scenarioCode?.trim() || params.capacityUnits < 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Valid scenario code and non-negative capacity units are required.');
+  }
+  return withTransaction(db, async () => {
+    const dup = await db.get(
+      'SELECT scenario_id FROM factory_capacity_scenarios WHERE upper(scenario_code) = upper(?)',
+      params.scenarioCode.trim()
+    );
+    if (dup) throw new AppError(409, 'DUPLICATE_CODE', `Scenario code ${params.scenarioCode} already exists.`);
+    const scenarioId = newId('CAP');
+    await db.run(
+      `INSERT INTO factory_capacity_scenarios (scenario_id, scenario_code, factory_id, model_id, period_code, capacity_units, shifts_per_day, planned_downtime_hours, version, is_active, notes, data_status, is_synthetic, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 'SYNTHETIC', 1, ?, ?)`,
+      scenarioId,
+      params.scenarioCode.trim().toUpperCase(),
+      params.factoryId,
+      params.modelId,
+      params.periodCode,
+      params.capacityUnits,
+      params.shiftsPerDay ?? 2,
+      params.plannedDowntimeHours ?? 0,
+      params.notes ?? '',
+      params.actor.userId,
+      nowIso()
+    );
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'CAPACITY_SCENARIO_CREATED',
+      entityType: 'CAPACITY_SCENARIO',
+      entityId: scenarioId,
+      after: { scenarioCode: params.scenarioCode, capacityUnits: params.capacityUnits },
+      requestId: params.requestId,
+    });
+    return db.get('SELECT * FROM factory_capacity_scenarios WHERE scenario_id = ?', scenarioId);
+  });
+}
+
+export async function updateCapacityScenario(
+  db: DbClient,
+  params: { scenarioId: string; capacityUnits?: number; shiftsPerDay?: number; plannedDowntimeHours?: number; isActive?: boolean; notes?: string; actor: AuthUser; requestId: string }
+) {
+  return withTransaction(db, async () => {
+    const cs = await db.get<{
+      scenario_id: string;
+      factory_id: string;
+      capacity_units: number;
+      shifts_per_day: number;
+      planned_downtime_hours: number;
+      is_active: number;
+      notes: string;
+    }>('SELECT * FROM factory_capacity_scenarios WHERE scenario_id = ?', params.scenarioId);
+    if (!cs) throw new AppError(404, 'NOT_FOUND', 'Capacity scenario not found.');
+    await assertFactoryScope(db, params.actor, cs.factory_id);
+    if (params.capacityUnits !== undefined && params.capacityUnits < 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Capacity units cannot be negative.');
+    }
+    await db.run(
+      'UPDATE factory_capacity_scenarios SET capacity_units = ?, shifts_per_day = ?, planned_downtime_hours = ?, is_active = ?, version = version + 1, notes = ? WHERE scenario_id = ?',
+      params.capacityUnits ?? cs.capacity_units,
+      params.shiftsPerDay ?? cs.shifts_per_day,
+      params.plannedDowntimeHours ?? cs.planned_downtime_hours,
+      params.isActive !== undefined ? (params.isActive ? 1 : 0) : cs.is_active,
+      params.notes ?? cs.notes,
+      cs.scenario_id
+    );
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'CAPACITY_SCENARIO_UPDATED',
+      entityType: 'CAPACITY_SCENARIO',
+      entityId: cs.scenario_id,
+      requestId: params.requestId,
+    });
+    return db.get('SELECT * FROM factory_capacity_scenarios WHERE scenario_id = ?', cs.scenario_id);
+  });
+}
+
+export async function createBomRevision(
+  db: DbClient,
+  params: {
+    modelId: string;
+    revision: string;
+    effectiveFrom: string;
+    items: { partId: string; qtyPerUnit: number; scrapFactor?: number }[];
+    activateImmediately?: boolean;
+    actor: AuthUser;
+    requestId: string;
+  }
+) {
+  if (!params.revision?.trim() || !params.items?.length) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'BOM revision label and at least one component line are required.');
+  }
+  return withTransaction(db, async () => {
+    const dup = await db.get(
+      'SELECT bom_id FROM bom_headers WHERE model_id = ? AND upper(revision) = upper(?)',
+      params.modelId,
+      params.revision.trim()
+    );
+    if (dup) throw new AppError(409, 'DUPLICATE_REVISION', `BOM revision ${params.revision} already exists for this model.`);
+
+    const bomId = newId('BOM');
+    const status = params.activateImmediately ? 'ACTIVE' : 'DRAFT';
+    if (status === 'ACTIVE') {
+      await db.run(
+        "UPDATE bom_headers SET status = 'INACTIVE', effective_to = ? WHERE model_id = ? AND status = 'ACTIVE'",
+        params.effectiveFrom,
+        params.modelId
+      );
+    }
+
+    await db.run(
+      `INSERT INTO bom_headers (bom_id, model_id, revision, effective_from, status, created_by, created_at, data_status, is_synthetic)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNTHETIC', 1)`,
+      bomId,
+      params.modelId,
+      params.revision.trim().toUpperCase(),
+      params.effectiveFrom,
+      status,
+      params.actor.userId,
+      nowIso()
+    );
+
+    for (const item of params.items) {
+      if (item.qtyPerUnit <= 0 || (item.scrapFactor ?? 0) < 0) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'BOM qty per unit must be positive and scrap factor non-negative.');
+      }
+      await db.run(
+        "INSERT INTO bom_items (bom_item_id, bom_id, part_id, qty_per_unit, scrap_factor, unit) VALUES (?, ?, ?, ?, ?, 'units')",
+        newId('BOMI'),
+        bomId,
+        item.partId,
+        item.qtyPerUnit,
+        item.scrapFactor ?? 0
+      );
+    }
+
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'BOM_REVISION_CREATED',
+      entityType: 'BOM',
+      entityId: bomId,
+      after: { modelId: params.modelId, revision: params.revision, status },
+      requestId: params.requestId,
+    });
+    const ws = await listProductionWorkspace(db);
+    return ws.boms.find((b) => b.bom_id === bomId);
+  });
+}
+
+export async function updateBomItems(
+  db: DbClient,
+  params: { bomId: string; items: { partId: string; qtyPerUnit: number; scrapFactor?: number }[]; actor: AuthUser; requestId: string }
+) {
+  if (!params.items?.length) throw new AppError(400, 'VALIDATION_ERROR', 'BOM must contain at least one component.');
+  return withTransaction(db, async () => {
+    const bom = await db.get<{ bom_id: string; status: string }>('SELECT * FROM bom_headers WHERE bom_id = ?', params.bomId);
+    if (!bom) throw new AppError(404, 'NOT_FOUND', 'BOM not found.');
+    if (bom.status !== 'DRAFT') {
+      throw new AppError(409, 'INVALID_STATE', 'Only DRAFT BOM revisions can be modified in place. Create a new revision instead.');
+    }
+    await db.run('DELETE FROM bom_items WHERE bom_id = ?', bom.bom_id);
+    for (const item of params.items) {
+      if (item.qtyPerUnit <= 0) throw new AppError(400, 'VALIDATION_ERROR', 'BOM qty per unit must be positive.');
+      await db.run(
+        "INSERT INTO bom_items (bom_item_id, bom_id, part_id, qty_per_unit, scrap_factor, unit) VALUES (?, ?, ?, ?, ?, 'units')",
+        newId('BOMI'),
+        bom.bom_id,
+        item.partId,
+        item.qtyPerUnit,
+        item.scrapFactor ?? 0
+      );
+    }
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'BOM_ITEMS_UPDATED',
+      entityType: 'BOM',
+      entityId: bom.bom_id,
+      requestId: params.requestId,
+    });
+    const ws = await listProductionWorkspace(db);
+    return ws.boms.find((b) => b.bom_id === bom.bom_id);
+  });
+}
+
+export async function activateBomRevision(db: DbClient, bomId: string, actor: AuthUser, requestId: string) {
+  return withTransaction(db, async () => {
+    const bom = await db.get<{ bom_id: string; model_id: string; effective_from: string; status: string }>(
+      'SELECT * FROM bom_headers WHERE bom_id = ?',
+      bomId
+    );
+    if (!bom) throw new AppError(404, 'NOT_FOUND', 'BOM not found.');
+    await db.run(
+      "UPDATE bom_headers SET status = 'INACTIVE', effective_to = ? WHERE model_id = ? AND status = 'ACTIVE' AND bom_id != ?",
+      bom.effective_from,
+      bom.model_id,
+      bom.bom_id
+    );
+    await db.run("UPDATE bom_headers SET status = 'ACTIVE', effective_to = NULL WHERE bom_id = ?", bom.bom_id);
+    await recordAuditLog(db, {
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      action: 'BOM_ACTIVATED',
+      entityType: 'BOM',
+      entityId: bom.bom_id,
+      requestId,
+    });
+    const ws = await listProductionWorkspace(db);
+    return ws.boms.find((b) => b.bom_id === bom.bom_id);
+  });
+}
+
+export async function getProductionPlanById(db: DbClient, productionPlanId: string, actor?: AuthUser) {
+  const ws = await listProductionWorkspace(db);
+  const plan = ws.plans.find((p) => p.production_plan_id === productionPlanId) as
+    | (Record<string, unknown> & { production_plan_id: string; factory_id: string })
+    | undefined;
+  if (!plan) throw new AppError(404, 'NOT_FOUND', 'Production plan not found.');
+  if (actor) await assertFactoryScope(db, actor, plan.factory_id);
+  const mrpRuns = await db.all('SELECT * FROM mrp_runs WHERE production_plan_id = ? ORDER BY run_at DESC', productionPlanId);
+  const orders = await db.all('SELECT * FROM production_orders WHERE production_plan_id = ? ORDER BY created_at DESC', productionPlanId);
+  return { ...plan, mrpRuns, orders };
+}
+
+export async function createProductionPlan(
+  db: DbClient,
   params: {
     demandPlanId: string;
     factoryId: string;
@@ -121,14 +429,15 @@ export function createProductionPlan(
   }
 ) {
   if (!params.lines?.length) throw new AppError(400, 'VALIDATION_ERROR', 'Production plan needs at least one line.');
+  await assertFactoryScope(db, params.actor, params.factoryId);
 
-  return withTransaction(db, () => {
-    const dp = db.prepare('SELECT * FROM demand_plans WHERE demand_plan_id = ?').get(params.demandPlanId) as
-      | { demand_plan_id: string; plan_number: string; status: DemandPlanStatus }
-      | undefined;
+  return withTransaction(db, async () => {
+    const dp = await db.get<{ demand_plan_id: string; plan_number: string; status: DemandPlanStatus }>(
+      'SELECT * FROM demand_plans WHERE demand_plan_id = ?',
+      params.demandPlanId
+    );
     if (!dp) throw new AppError(404, 'NOT_FOUND', 'Demand plan not found.');
 
-    // Conflict Resolution #1: APPROVED is NOT enough; must be RELEASED_TO_PRODUCTION
     if (!isDemandPlanEligibleForProduction(dp.status)) {
       throw new AppError(
         409,
@@ -137,13 +446,14 @@ export function createProductionPlan(
       );
     }
 
-    const cap = db.prepare('SELECT * FROM factory_capacity_scenarios WHERE scenario_id = ?').get(params.capacityScenarioId) as
-      | { scenario_id: string; capacity_units: number }
-      | undefined;
+    const cap = await db.get<{ scenario_id: string; capacity_units: number }>(
+      'SELECT * FROM factory_capacity_scenarios WHERE scenario_id = ?',
+      params.capacityScenarioId
+    );
     if (!cap) throw new AppError(404, 'NOT_FOUND', 'Capacity scenario not found.');
 
     const totalPlanned = params.lines.reduce((s, l) => s + l.plannedQty, 0);
-    if (totalPlanned > cap.capacity_units) {
+    if (totalPlanned > Number(cap.capacity_units)) {
       throw new AppError(
         409,
         'CAPACITY_EXCEEDED',
@@ -152,23 +462,36 @@ export function createProductionPlan(
     }
 
     const planId = newId('PP');
-    const planNumber = nextDocNumber(db, 'production_plans', 'plan_number', 'PP');
+    const planNumber = await nextDocNumber(db, 'production_plans', 'plan_number', 'PP');
     const now = nowIso();
 
-    db.prepare(
+    await db.run(
       `INSERT INTO production_plans (production_plan_id, plan_number, demand_plan_id, factory_id, capacity_scenario_id, period_code, horizon_months, version, is_frozen, status, created_by, created_at, data_status, is_synthetic)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, 'DRAFT', ?, ?, 'SYNTHETIC', 1)`
-    ).run(planId, planNumber, dp.demand_plan_id, params.factoryId, params.capacityScenarioId, params.periodCode, params.horizonMonths ?? 3, params.actor.userId, now);
-
-    const insLine = db.prepare(
-      "INSERT INTO production_plan_lines (line_id, production_plan_id, model_id, month_code, planned_qty, unit) VALUES (?, ?, ?, ?, ?, 'vehicles')"
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, 'DRAFT', ?, ?, 'SYNTHETIC', 1)`,
+      planId,
+      planNumber,
+      dp.demand_plan_id,
+      params.factoryId,
+      params.capacityScenarioId,
+      params.periodCode,
+      params.horizonMonths ?? 3,
+      params.actor.userId,
+      now
     );
+
     for (const l of params.lines) {
       if (l.plannedQty <= 0) throw new AppError(400, 'VALIDATION_ERROR', 'Planned line qty must be positive.');
-      insLine.run(newId('PPL'), planId, l.modelId, l.monthCode, l.plannedQty);
+      await db.run(
+        "INSERT INTO production_plan_lines (line_id, production_plan_id, model_id, month_code, planned_qty, unit) VALUES (?, ?, ?, ?, ?, 'vehicles')",
+        newId('PPL'),
+        planId,
+        l.modelId,
+        l.monthCode,
+        l.plannedQty
+      );
     }
 
-    recordWorkflowEvent(db, {
+    await recordWorkflowEvent(db, {
       eventType: 'ProductionPlanCreated',
       aggregateType: 'PRODUCTION_PLAN',
       aggregateId: planId,
@@ -179,7 +502,7 @@ export function createProductionPlan(
       payload: { planNumber, demandPlanNumber: dp.plan_number },
     });
 
-    recordAuditLog(db, {
+    await recordAuditLog(db, {
       actorId: params.actor.userId,
       actorEmail: params.actor.email,
       action: 'PRODUCTION_PLAN_CREATED',
@@ -190,27 +513,110 @@ export function createProductionPlan(
       correlationId: `CORR-${dp.demand_plan_id}`,
     });
 
-    return listProductionWorkspace(db).plans.find((p) => p.production_plan_id === planId);
+    return getProductionPlanById(db, planId);
   });
 }
 
-export function transitionProductionPlan(
-  db: DatabaseSync,
-  params: { productionPlanId: string; action: 'SUBMIT' | 'APPROVE' | 'RELEASE' | 'FREEZE'; actor: AuthUser; requestId: string }
+export async function updateProductionPlan(
+  db: DbClient,
+  params: {
+    productionPlanId: string;
+    periodCode?: string;
+    capacityScenarioId?: string;
+    lines?: { modelId: string; monthCode: string; plannedQty: number }[];
+    unfreezeReason?: string;
+    actor: AuthUser;
+    requestId: string;
+  }
 ) {
-  return withTransaction(db, () => {
-    const pp = db.prepare('SELECT * FROM production_plans WHERE production_plan_id = ?').get(params.productionPlanId) as
-      | { production_plan_id: string; plan_number: string; status: string; created_by: string }
-      | undefined;
+  return withTransaction(db, async () => {
+    const pp = await db.get<{
+      production_plan_id: string;
+      factory_id: string;
+      capacity_scenario_id: string;
+      period_code: string;
+      is_frozen: number;
+      status: string;
+    }>('SELECT * FROM production_plans WHERE production_plan_id = ?', params.productionPlanId);
     if (!pp) throw new AppError(404, 'NOT_FOUND', 'Production plan not found.');
+    await assertFactoryScope(db, params.actor, pp.factory_id);
+
+    if (Number(pp.is_frozen) === 1 || pp.status === 'FROZEN') {
+      if (!params.unfreezeReason?.trim() || !params.actor.permissions.includes('production.approve')) {
+        throw new AppError(409, 'PLAN_FROZEN', 'Production plan is FROZEN. Modifying quantities requires production.approve permission and an unfreeze reason.');
+      }
+    }
+
+    const capId = params.capacityScenarioId ?? pp.capacity_scenario_id;
+    const cap = await db.get<{ capacity_units: number }>(
+      'SELECT capacity_units FROM factory_capacity_scenarios WHERE scenario_id = ?',
+      capId
+    );
+    if (!cap) throw new AppError(404, 'NOT_FOUND', 'Capacity scenario not found.');
+
+    if (params.lines) {
+      if (!params.lines.length) throw new AppError(400, 'VALIDATION_ERROR', 'Production plan requires at least one line.');
+      const totalPlanned = params.lines.reduce((s, l) => s + l.plannedQty, 0);
+      if (totalPlanned > Number(cap.capacity_units)) {
+        throw new AppError(409, 'CAPACITY_EXCEEDED', `Planned volume (${totalPlanned}) exceeds capacity scenario limit (${cap.capacity_units}).`);
+      }
+      await db.run('DELETE FROM production_plan_lines WHERE production_plan_id = ?', pp.production_plan_id);
+      for (const l of params.lines) {
+        if (l.plannedQty <= 0) throw new AppError(400, 'VALIDATION_ERROR', 'Planned quantity must be positive.');
+        await db.run(
+          "INSERT INTO production_plan_lines (line_id, production_plan_id, model_id, month_code, planned_qty, unit) VALUES (?, ?, ?, ?, ?, 'vehicles')",
+          newId('PPL'),
+          pp.production_plan_id,
+          l.modelId,
+          l.monthCode,
+          l.plannedQty
+        );
+      }
+    }
+
+    await db.run(
+      'UPDATE production_plans SET period_code = ?, capacity_scenario_id = ?, version = version + 1 WHERE production_plan_id = ?',
+      params.periodCode ?? pp.period_code,
+      capId,
+      pp.production_plan_id
+    );
+
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'PRODUCTION_PLAN_UPDATED',
+      entityType: 'PRODUCTION_PLAN',
+      entityId: pp.production_plan_id,
+      reason: params.unfreezeReason,
+      requestId: params.requestId,
+    });
+    return getProductionPlanById(db, pp.production_plan_id);
+  });
+}
+
+export async function transitionProductionPlan(
+  db: DbClient,
+  params: { productionPlanId: string; action: 'SUBMIT' | 'APPROVE' | 'RELEASE' | 'FREEZE' | 'CANCEL'; reason?: string; actor: AuthUser; requestId: string }
+) {
+  return withTransaction(db, async () => {
+    const pp = await db.get<{
+      production_plan_id: string;
+      plan_number: string;
+      factory_id: string;
+      status: string;
+      created_by: string;
+    }>('SELECT * FROM production_plans WHERE production_plan_id = ?', params.productionPlanId);
+    if (!pp) throw new AppError(404, 'NOT_FOUND', 'Production plan not found.');
+    await assertFactoryScope(db, params.actor, pp.factory_id);
+
     const now = nowIso();
     let nextStatus = pp.status;
 
     if (params.action === 'SUBMIT') {
       if (pp.status !== 'DRAFT') throw new AppError(409, 'INVALID_STATE', 'Only DRAFT production plans can be submitted.');
       nextStatus = 'UNDER_REVIEW';
-      db.prepare("UPDATE production_plans SET status = 'UNDER_REVIEW' WHERE production_plan_id = ?").run(pp.production_plan_id);
-      createApprovalRequest(db, {
+      await db.run("UPDATE production_plans SET status = 'UNDER_REVIEW' WHERE production_plan_id = ?", pp.production_plan_id);
+      await createApprovalRequest(db, {
         entityType: 'PRODUCTION_PLAN',
         entityId: pp.production_plan_id,
         entityNumber: pp.plan_number,
@@ -224,12 +630,14 @@ export function transitionProductionPlan(
         throw new AppError(403, 'SELF_APPROVAL_FORBIDDEN', 'Cannot self-approve your own production plan.');
       }
       nextStatus = 'APPROVED';
-      db.prepare("UPDATE production_plans SET status = 'APPROVED', approved_by = ?, approved_at = ? WHERE production_plan_id = ?").run(
+      await db.run(
+        "UPDATE production_plans SET status = 'APPROVED', approved_by = ?, approved_at = ? WHERE production_plan_id = ?",
         params.actor.userId,
         now,
         pp.production_plan_id
       );
-      db.prepare("UPDATE approvals SET status = 'APPROVED', decided_by = ?, decided_at = ? WHERE entity_type = 'PRODUCTION_PLAN' AND entity_id = ? AND status = 'PENDING'").run(
+      await db.run(
+        "UPDATE approvals SET status = 'APPROVED', decided_by = ?, decided_at = ? WHERE entity_type = 'PRODUCTION_PLAN' AND entity_id = ? AND status = 'PENDING'",
         params.actor.userId,
         now,
         pp.production_plan_id
@@ -237,13 +645,23 @@ export function transitionProductionPlan(
     } else if (params.action === 'RELEASE') {
       if (!['APPROVED', 'DRAFT'].includes(pp.status)) throw new AppError(409, 'INVALID_STATE', 'Approve plan before releasing.');
       nextStatus = 'RELEASED';
-      db.prepare("UPDATE production_plans SET status = 'RELEASED', released_at = ? WHERE production_plan_id = ?").run(now, pp.production_plan_id);
+      await db.run("UPDATE production_plans SET status = 'RELEASED', released_at = ? WHERE production_plan_id = ?", now, pp.production_plan_id);
     } else if (params.action === 'FREEZE') {
       nextStatus = 'FROZEN';
-      db.prepare("UPDATE production_plans SET status = 'FROZEN', is_frozen = 1 WHERE production_plan_id = ?").run(pp.production_plan_id);
+      await db.run("UPDATE production_plans SET status = 'FROZEN', is_frozen = 1 WHERE production_plan_id = ?", pp.production_plan_id);
+    } else if (params.action === 'CANCEL') {
+      if (['COMPLETED', 'CANCELLED'].includes(pp.status)) {
+        throw new AppError(409, 'INVALID_STATE', `Cannot cancel plan in status ${pp.status}.`);
+      }
+      nextStatus = 'CANCELLED';
+      await db.run("UPDATE production_plans SET status = 'CANCELLED' WHERE production_plan_id = ?", pp.production_plan_id);
+      await db.run(
+        "UPDATE approvals SET status = 'REJECTED', comment = 'Production plan cancelled' WHERE entity_type = 'PRODUCTION_PLAN' AND entity_id = ? AND status = 'PENDING'",
+        pp.production_plan_id
+      );
     }
 
-    recordAuditLog(db, {
+    await recordAuditLog(db, {
       actorId: params.actor.userId,
       actorEmail: params.actor.email,
       action: `PRODUCTION_PLAN_${params.action}`,
@@ -251,63 +669,64 @@ export function transitionProductionPlan(
       entityId: pp.production_plan_id,
       before: { status: pp.status },
       after: { status: nextStatus },
+      reason: params.reason,
       requestId: params.requestId,
     });
-    return listProductionWorkspace(db).plans.find((p) => p.production_plan_id === pp.production_plan_id);
+    return getProductionPlanById(db, pp.production_plan_id);
   });
 }
 
-export function runMrpJob(
-  db: DatabaseSync,
+export async function runMrpJob(
+  db: DbClient,
   params: { productionPlanId: string; warehouseId?: string; actor: AuthUser; requestId: string; runSync?: boolean }
 ) {
-  const plan = db.prepare('SELECT * FROM production_plans WHERE production_plan_id = ?').get(params.productionPlanId) as
-    | { production_plan_id: string; plan_number: string }
-    | undefined;
+  const plan = await db.get<{ production_plan_id: string; plan_number: string; factory_id: string }>(
+    'SELECT * FROM production_plans WHERE production_plan_id = ?',
+    params.productionPlanId
+  );
   if (!plan) throw new AppError(404, 'NOT_FOUND', 'Production plan not found.');
-
-  const lines = db.prepare('SELECT * FROM production_plan_lines WHERE production_plan_id = ?').all(plan.production_plan_id) as {
-    model_id: string;
-    month_code: string;
-    planned_qty: number;
-  }[];
-  if (!lines.length) throw new AppError(400, 'VALIDATION_ERROR', 'Production plan has no lines to explode.');
+  await assertFactoryScope(db, params.actor, plan.factory_id);
 
   const targetWarehouseId = params.warehouseId || 'WH-001';
+  await assertWarehouseScope(db, params.actor, targetWarehouseId, 'MRP stock warehouse');
+
+  const lines = await db.all<{ model_id: string; month_code: string; planned_qty: number }>(
+    'SELECT * FROM production_plan_lines WHERE production_plan_id = ?',
+    plan.production_plan_id
+  );
+  if (!lines.length) throw new AppError(400, 'VALIDATION_ERROR', 'Production plan has no lines to explode.');
 
   return enqueueBackgroundJob(db, {
     jobType: 'MRP_EXPLOSION',
     actorId: params.actor.userId,
     requestRef: plan.plan_number,
+    payload: { productionPlanId: plan.production_plan_id, warehouseId: targetWarehouseId },
     runSync: params.runSync ?? true,
-    handler: () => {
-      return withTransaction(db, () => {
+    handler: async ({ updateProgress }) => {
+      await updateProgress(35, 'Exploding active BOM structures');
+      return withTransaction(db, async () => {
         const mrpRunId = newId('MRP');
-        const runNumber = nextDocNumber(db, 'mrp_runs', 'run_number', 'MRP');
+        const runNumber = await nextDocNumber(db, 'mrp_runs', 'run_number', 'MRP');
         const now = nowIso();
 
-        // Aggregate gross requirements by part across plan lines using ACTIVE BOMs
-        const partDemandMap = new Map<
-          string,
-          { bomId: string; grossQty: number; needByDate: string }
-        >();
+        const partDemandMap = new Map<string, { bomId: string; grossQty: number; needByDate: string }>();
         const bomSnapshots: Record<string, string> = {};
 
         for (const l of lines) {
-          const bom = db
-            .prepare("SELECT bom_id, revision FROM bom_headers WHERE model_id = ? AND status = 'ACTIVE' ORDER BY effective_from DESC LIMIT 1")
-            .get(l.model_id) as { bom_id: string; revision: string } | undefined;
+          const bom = await db.get<{ bom_id: string; revision: string }>(
+            "SELECT bom_id, revision FROM bom_headers WHERE model_id = ? AND status = 'ACTIVE' ORDER BY effective_from DESC LIMIT 1",
+            l.model_id
+          );
           if (!bom) {
             throw new AppError(400, 'BOM_MISSING', `No ACTIVE BOM found for vehicle model ${l.model_id}.`);
           }
           bomSnapshots[l.model_id] = `${bom.bom_id}:${bom.revision}`;
-          const items = db.prepare('SELECT part_id, qty_per_unit, scrap_factor FROM bom_items WHERE bom_id = ?').all(bom.bom_id) as {
-            part_id: string;
-            qty_per_unit: number;
-            scrap_factor: number;
-          }[];
+          const items = await db.all<{ part_id: string; qty_per_unit: number; scrap_factor: number }>(
+            'SELECT part_id, qty_per_unit, scrap_factor FROM bom_items WHERE bom_id = ?',
+            bom.bom_id
+          );
           for (const item of items) {
-            const qty = l.planned_qty * item.qty_per_unit * (1 + item.scrap_factor);
+            const qty = Number(l.planned_qty) * Number(item.qty_per_unit) * (1 + Number(item.scrap_factor));
             const prev = partDemandMap.get(item.part_id);
             partDemandMap.set(item.part_id, {
               bomId: bom.bom_id,
@@ -317,10 +736,9 @@ export function runMrpJob(
           }
         }
 
-        db.prepare(
+        await db.run(
           `INSERT INTO mrp_runs (mrp_run_id, run_number, production_plan_id, bom_snapshot_json, stock_snapshot_json, policy_snapshot_json, status, run_by, run_at, data_status, is_synthetic)
-           VALUES (?, ?, ?, ?, ?, ?, 'SUCCEEDED', ?, ?, 'SYNTHETIC', 1)`
-        ).run(
+           VALUES (?, ?, ?, ?, ?, ?, 'SUCCEEDED', ?, ?, 'SYNTHETIC', 1)`,
           mrpRunId,
           runNumber,
           plan.production_plan_id,
@@ -331,59 +749,61 @@ export function runMrpJob(
           now
         );
 
-        const insReq = db.prepare(
-          `INSERT INTO material_requirements (requirement_id, mrp_run_id, part_id, bom_id, gross_requirement, available_stock, reserved_stock, confirmed_inbound, safety_stock, net_requirement, status, unit, need_by_date, linked_pr_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'units', ?, NULL)`
-        );
-
         for (const [partId, info] of partDemandMap.entries()) {
-          const bal = db
-            .prepare('SELECT on_hand, reserved, quarantined, blocked FROM inventory_balances WHERE warehouse_id = ? AND item_type = \'PART\' AND item_id = ?')
-            .get(targetWarehouseId, partId) as
-            | { on_hand: number; reserved: number; quarantined: number; blocked: number }
-            | undefined;
-          const pol = db
-            .prepare('SELECT safety_stock FROM stock_policies WHERE warehouse_id = ? AND item_type = \'PART\' AND item_id = ? AND is_active = 1')
-            .get(targetWarehouseId, partId) as { safety_stock: number } | undefined;
+          const bal = await db.get<{ on_hand: number; reserved: number; quarantined: number; blocked: number }>(
+            "SELECT on_hand, reserved, quarantined, blocked FROM inventory_balances WHERE warehouse_id = ? AND item_type = 'PART' AND item_id = ?",
+            targetWarehouseId,
+            partId
+          );
+          const pol = await db.get<{ safety_stock: number }>(
+            "SELECT safety_stock FROM stock_policies WHERE warehouse_id = ? AND item_type = 'PART' AND item_id = ? AND is_active = 1",
+            targetWarehouseId,
+            partId
+          );
 
-          const inboundRow = db
-            .prepare(
-              `SELECT COALESCE(SUM(CASE WHEN pol.confirmed_qty > 0 THEN pol.confirmed_qty - pol.received_qty ELSE 0 END), 0) as confirmed_inbound
-               FROM purchase_order_lines pol
-               JOIN purchase_orders po ON po.po_id = pol.po_id
-               WHERE pol.part_id = ? AND po.warehouse_id = ? AND po.status IN ('ACKNOWLEDGED','PARTIALLY_CONFIRMED','PARTIALLY_RECEIVED')`
-            )
-            .get(partId, targetWarehouseId) as { confirmed_inbound: number };
+          const inboundRow = await db.get<{ confirmed_inbound: number }>(
+            `SELECT COALESCE(SUM(CASE WHEN pol.confirmed_qty > 0 THEN pol.confirmed_qty - pol.received_qty ELSE 0 END), 0) as confirmed_inbound
+             FROM purchase_order_lines pol
+             JOIN purchase_orders po ON po.po_id = pol.po_id
+             WHERE pol.part_id = ? AND po.warehouse_id = ? AND po.status IN ('ACKNOWLEDGED','PARTIALLY_CONFIRMED','PARTIALLY_RECEIVED')`,
+            partId,
+            targetWarehouseId
+          );
+
+          const confirmedInbound = Number(inboundRow?.confirmed_inbound ?? 0);
+          const safetyStock = Number(pol?.safety_stock ?? 0);
 
           const mrpCalc = evaluateMrpRequirement({
             plannedProductionQty: 1,
             bomQtyPerUnit: info.grossQty,
             scrapFactor: 0,
-            safetyStock: pol?.safety_stock ?? 0,
-            onHand: bal?.on_hand ?? 0,
-            reserved: bal?.reserved ?? 0,
-            quarantined: bal?.quarantined ?? 0,
-            blocked: bal?.blocked ?? 0,
-            confirmedInbound: inboundRow.confirmed_inbound ?? 0,
+            safetyStock,
+            onHand: Number(bal?.on_hand ?? 0),
+            reserved: Number(bal?.reserved ?? 0),
+            quarantined: Number(bal?.quarantined ?? 0),
+            blocked: Number(bal?.blocked ?? 0),
+            confirmedInbound,
           });
 
-          insReq.run(
+          await db.run(
+            `INSERT INTO material_requirements (requirement_id, mrp_run_id, part_id, bom_id, gross_requirement, available_stock, reserved_stock, confirmed_inbound, safety_stock, net_requirement, status, unit, need_by_date, linked_pr_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'units', ?, NULL)`,
             newId('MR'),
             mrpRunId,
             partId,
             info.bomId,
             mrpCalc.grossRequirement,
             mrpCalc.availableStock,
-            bal?.reserved ?? 0,
-            inboundRow.confirmed_inbound ?? 0,
-            pol?.safety_stock ?? 0,
+            Number(bal?.reserved ?? 0),
+            confirmedInbound,
+            safetyStock,
             mrpCalc.netRequirement,
             mrpCalc.status,
             info.needByDate
           );
         }
 
-        recordAuditLog(db, {
+        await recordAuditLog(db, {
           actorId: params.actor.userId,
           actorEmail: params.actor.email,
           action: 'MRP_RUN_COMPLETED',
@@ -393,37 +813,36 @@ export function runMrpJob(
           requestId: params.requestId,
         });
 
+        await updateProgress(95, 'MRP material netting complete');
         return getMrpRunDetail(db, mrpRunId);
       });
     },
   });
 }
 
-export function getMrpRunDetail(db: DatabaseSync, mrpRunId: string) {
-  const run = db
-    .prepare(
-      `SELECT mr.*, pp.plan_number as production_plan_number, pp.factory_id
-       FROM mrp_runs mr
-       JOIN production_plans pp ON pp.production_plan_id = mr.production_plan_id
-       WHERE mr.mrp_run_id = ?`
-    )
-    .get(mrpRunId);
+export async function getMrpRunDetail(db: DbClient, mrpRunId: string) {
+  const run = await db.get<Record<string, unknown>>(
+    `SELECT mr.*, pp.plan_number as production_plan_number, pp.factory_id
+     FROM mrp_runs mr
+     JOIN production_plans pp ON pp.production_plan_id = mr.production_plan_id
+     WHERE mr.mrp_run_id = ?`,
+    mrpRunId
+  );
   if (!run) throw new AppError(404, 'NOT_FOUND', 'MRP run not found.');
-  const requirements = db
-    .prepare(
-      `SELECT mr.*, p.part_code, p.part_name, p.category, pr.pr_number as linked_pr_number
-       FROM material_requirements mr
-       JOIN parts_demo p ON p.part_id = mr.part_id
-       LEFT JOIN purchase_requests pr ON pr.pr_id = mr.linked_pr_id
-       WHERE mr.mrp_run_id = ?
-       ORDER BY CASE mr.status WHEN 'SHORTAGE' THEN 0 WHEN 'ON_ORDER' THEN 1 ELSE 2 END, p.part_code ASC`
-    )
-    .all(mrpRunId);
+  const requirements = await db.all(
+    `SELECT mr.*, p.part_code, p.part_name, p.category, pr.pr_number as linked_pr_number
+     FROM material_requirements mr
+     JOIN parts_demo p ON p.part_id = mr.part_id
+     LEFT JOIN purchase_requests pr ON pr.pr_id = mr.linked_pr_id
+     WHERE mr.mrp_run_id = ?
+     ORDER BY CASE mr.status WHEN 'SHORTAGE' THEN 0 WHEN 'ON_ORDER' THEN 1 ELSE 2 END, p.part_code ASC`,
+    mrpRunId
+  );
   return { ...run, requirements };
 }
 
-export function createProductionOrder(
-  db: DatabaseSync,
+export async function createProductionOrder(
+  db: DbClient,
   params: {
     productionPlanId: string;
     modelId: string;
@@ -434,26 +853,40 @@ export function createProductionOrder(
   }
 ) {
   if (params.plannedQty <= 0) throw new AppError(400, 'VALIDATION_ERROR', 'Planned production order quantity must be positive.');
-  return withTransaction(db, () => {
-    const pp = db.prepare('SELECT * FROM production_plans WHERE production_plan_id = ?').get(params.productionPlanId) as
-      | { production_plan_id: string; factory_id: string; status: string }
-      | undefined;
+  return withTransaction(db, async () => {
+    const pp = await db.get<{ production_plan_id: string; factory_id: string; status: string }>(
+      'SELECT * FROM production_plans WHERE production_plan_id = ?',
+      params.productionPlanId
+    );
     if (!pp) throw new AppError(404, 'NOT_FOUND', 'Production plan not found.');
-    const bom = db
-      .prepare("SELECT bom_id FROM bom_headers WHERE model_id = ? AND status = 'ACTIVE' LIMIT 1")
-      .get(params.modelId) as { bom_id: string } | undefined;
+    await assertFactoryScope(db, params.actor, pp.factory_id);
+
+    const bom = await db.get<{ bom_id: string }>(
+      "SELECT bom_id FROM bom_headers WHERE model_id = ? AND status = 'ACTIVE' LIMIT 1",
+      params.modelId
+    );
     if (!bom) throw new AppError(400, 'BOM_MISSING', 'Active BOM required to create production order.');
 
     const orderId = newId('MFG');
-    const orderNumber = nextDocNumber(db, 'production_orders', 'order_number', 'MFG');
+    const orderNumber = await nextDocNumber(db, 'production_orders', 'order_number', 'MFG');
     const now = nowIso();
 
-    db.prepare(
+    await db.run(
       `INSERT INTO production_orders (production_order_id, order_number, production_plan_id, model_id, factory_id, bom_id, mrp_run_id, planned_qty, completed_qty, status, created_by, created_at, data_status, is_synthetic)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'PLANNED', ?, ?, 'SYNTHETIC', 1)`
-    ).run(orderId, orderNumber, pp.production_plan_id, params.modelId, pp.factory_id, bom.bom_id, params.mrpRunId, params.plannedQty, params.actor.userId, now);
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'PLANNED', ?, ?, 'SYNTHETIC', 1)`,
+      orderId,
+      orderNumber,
+      pp.production_plan_id,
+      params.modelId,
+      pp.factory_id,
+      bom.bom_id,
+      params.mrpRunId,
+      params.plannedQty,
+      params.actor.userId,
+      now
+    );
 
-    recordAuditLog(db, {
+    await recordAuditLog(db, {
       actorId: params.actor.userId,
       actorEmail: params.actor.email,
       action: 'PRODUCTION_ORDER_CREATED',
@@ -467,45 +900,50 @@ export function createProductionOrder(
   });
 }
 
-export function getProductionOrderDetail(db: DatabaseSync, orderId: string) {
-  const order = db
-    .prepare(
-      `SELECT po.*, pp.plan_number as production_plan_number, m.model_code, m.model_name, f.factory_code, f.factory_name
-       FROM production_orders po
-       JOIN production_plans pp ON pp.production_plan_id = po.production_plan_id
-       JOIN vehicle_models_demo m ON m.model_id = po.model_id
-       JOIN factories f ON f.factory_id = po.factory_id
-       WHERE po.production_order_id = ?`
-    )
-    .get(orderId);
+export async function getProductionOrderDetail(db: DbClient, orderId: string, actor?: AuthUser) {
+  const order = await db.get<Record<string, unknown> & { factory_id: string }>(
+    `SELECT po.*, pp.plan_number as production_plan_number, m.model_code, m.model_name, f.factory_code, f.factory_name
+     FROM production_orders po
+     JOIN production_plans pp ON pp.production_plan_id = po.production_plan_id
+     JOIN vehicle_models_demo m ON m.model_id = po.model_id
+     JOIN factories f ON f.factory_id = po.factory_id
+     WHERE po.production_order_id = ?`,
+    orderId
+  );
   if (!order) throw new AppError(404, 'NOT_FOUND', 'Production order not found.');
-  const progressEvents = db
-    .prepare('SELECT * FROM production_progress_events WHERE production_order_id = ? ORDER BY occurred_at ASC')
-    .all(orderId);
-  const fgRefs = db
-    .prepare(
-      `SELECT fg.*, w.warehouse_code, w.warehouse_name
-       FROM fg_receipt_references fg
-       JOIN warehouses_demo w ON w.warehouse_id = fg.target_warehouse_id
-       WHERE fg.production_order_id = ?`
-    )
-    .all(orderId);
-  const bomItems = db
-    .prepare(
-      `SELECT bi.*, p.part_code, p.part_name
-       FROM bom_items bi
-       JOIN parts_demo p ON p.part_id = bi.part_id
-       WHERE bi.bom_id = (SELECT bom_id FROM production_orders WHERE production_order_id = ?)`
-    )
-    .all(orderId);
-  return { ...order, progressEvents, fgReceiptReferences: fgRefs, bomItems };
+  if (actor) await assertFactoryScope(db, actor, order.factory_id);
+
+  const progressEvents = await db.all(
+    'SELECT * FROM production_progress_events WHERE production_order_id = ? ORDER BY occurred_at ASC',
+    orderId
+  );
+  const fgRefs = await db.all(
+    `SELECT fg.*, w.warehouse_code, w.warehouse_name
+     FROM fg_receipt_references fg
+     JOIN warehouses_demo w ON w.warehouse_id = fg.target_warehouse_id
+     WHERE fg.production_order_id = ?`,
+    orderId
+  );
+  const bomItems = await db.all(
+    `SELECT bi.*, p.part_code, p.part_name
+     FROM bom_items bi
+     JOIN parts_demo p ON p.part_id = bi.part_id
+     WHERE bi.bom_id = (SELECT bom_id FROM production_orders WHERE production_order_id = ?)`,
+    orderId
+  );
+  const materialIssueRecord = await db.get(
+    'SELECT * FROM production_order_material_issues WHERE production_order_id = ?',
+    orderId
+  );
+
+  return { ...order, progressEvents, fgReceiptReferences: fgRefs, bomItems, materialIssueRecord };
 }
 
-export function executeProductionOrderAction(
-  db: DatabaseSync,
+export async function executeProductionOrderAction(
+  db: DbClient,
   params: {
     orderId: string;
-    action: 'RELEASE' | 'ISSUE_MATERIALS' | 'PROGRESS' | 'COMPLETE' | 'HOLD';
+    action: 'RELEASE' | 'ISSUE_MATERIALS' | 'START' | 'PROGRESS' | 'COMPLETE' | 'HOLD' | 'RESUME' | 'CANCEL';
     overrideReason?: string;
     warehouseId?: string;
     targetFgWarehouseId?: string;
@@ -516,29 +954,31 @@ export function executeProductionOrderAction(
     requestId: string;
   }
 ) {
-  return withTransaction(db, () => {
-    const order = db.prepare('SELECT * FROM production_orders WHERE production_order_id = ?').get(params.orderId) as
-      | {
-          production_order_id: string;
-          order_number: string;
-          model_id: string;
-          bom_id: string;
-          mrp_run_id: string;
-          planned_qty: number;
-          completed_qty: number;
-          status: string;
-        }
-      | undefined;
+  return withTransaction(db, async () => {
+    const order = await db.get<{
+      production_order_id: string;
+      order_number: string;
+      model_id: string;
+      factory_id: string;
+      bom_id: string;
+      mrp_run_id: string;
+      planned_qty: number;
+      completed_qty: number;
+      status: string;
+      materials_issued_at: string | null;
+    }>('SELECT * FROM production_orders WHERE production_order_id = ?', params.orderId);
     if (!order) throw new AppError(404, 'NOT_FOUND', 'Production order not found.');
+    await assertFactoryScope(db, params.actor, order.factory_id);
     const now = nowIso();
 
     if (params.action === 'RELEASE') {
       if (order.status !== 'PLANNED' && order.status !== 'ON_HOLD') {
         throw new AppError(409, 'INVALID_STATE', `Cannot release order in status ${order.status}.`);
       }
-      const shortages = db
-        .prepare("SELECT part_id FROM material_requirements WHERE mrp_run_id = ? AND status = 'SHORTAGE'")
-        .all(order.mrp_run_id) as { part_id: string }[];
+      const shortages = await db.all<{ part_id: string }>(
+        "SELECT part_id FROM material_requirements WHERE mrp_run_id = ? AND status = 'SHORTAGE'",
+        order.mrp_run_id
+      );
       if (shortages.length > 0 && !params.overrideReason?.trim()) {
         throw new AppError(
           409,
@@ -546,24 +986,47 @@ export function executeProductionOrderAction(
           `MRP run has ${shortages.length} unresolved shortage(s). Provide an authorized override reason to release.`
         );
       }
-      db.prepare(
-        "UPDATE production_orders SET status = 'RELEASED', override_reason = ?, override_approved_by = ?, released_at = ? WHERE production_order_id = ?"
-      ).run(params.overrideReason ?? null, params.overrideReason ? params.actor.userId : null, now, order.production_order_id);
-      db.prepare(
-        'INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, \'RELEASED_TO_SHOPFLOOR\', 0, ?, ?, ?)'
-      ).run(newId('PEVT'), order.production_order_id, params.overrideReason || 'Released to factory floor', params.actor.userId, now);
+      await db.run(
+        "UPDATE production_orders SET status = 'RELEASED', override_reason = ?, override_approved_by = ?, released_at = ? WHERE production_order_id = ?",
+        params.overrideReason ?? null,
+        params.overrideReason ? params.actor.userId : null,
+        now,
+        order.production_order_id
+      );
+      await db.run(
+        "INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, 'RELEASED_TO_SHOPFLOOR', 0, ?, ?, ?)",
+        newId('PEVT'),
+        order.production_order_id,
+        params.overrideReason || 'Released to factory floor',
+        params.actor.userId,
+        now
+      );
     } else if (params.action === 'ISSUE_MATERIALS') {
       if (!['RELEASED', 'IN_PROGRESS'].includes(order.status)) {
         throw new AppError(409, 'INVALID_STATE', 'Order must be RELEASED before issuing materials.');
       }
+      const existingIssue = await db.get(
+        'SELECT issue_record_id FROM production_order_material_issues WHERE production_order_id = ?',
+        order.production_order_id
+      );
+      if (existingIssue || order.materials_issued_at) {
+        throw new AppError(
+          409,
+          'MATERIALS_ALREADY_ISSUED',
+          `BOM components have already been issued for production order ${order.order_number}. Duplicate material deduction is blocked.`
+        );
+      }
       const sourceWh = params.warehouseId || 'WH-001';
-      const items = db.prepare('SELECT part_id, qty_per_unit FROM bom_items WHERE bom_id = ?').all(order.bom_id) as {
-        part_id: string;
-        qty_per_unit: number;
-      }[];
+      await assertWarehouseScope(db, params.actor, sourceWh, 'component issue warehouse');
+
+      const items = await db.all<{ part_id: string; qty_per_unit: number }>(
+        'SELECT part_id, qty_per_unit FROM bom_items WHERE bom_id = ?',
+        order.bom_id
+      );
+      const movementIds: string[] = [];
       for (const item of items) {
-        const issueQty = Number((order.planned_qty * item.qty_per_unit).toFixed(4));
-        postGoodsIssue(db, {
+        const issueQty = Number((Number(order.planned_qty) * Number(item.qty_per_unit)).toFixed(4));
+        const gi = (await postGoodsIssue(db, {
           purpose: 'PRODUCTION_CONSUMPTION',
           sourceId: order.production_order_id,
           sourceDocumentNumber: order.order_number,
@@ -574,56 +1037,116 @@ export function executeProductionOrderAction(
           notes: `Issued for Production Order ${order.order_number}`,
           actor: params.actor,
           requestId: params.requestId,
-        });
+        })) as { movement_id?: string };
+        if (gi?.movement_id) movementIds.push(gi.movement_id);
       }
-      db.prepare("UPDATE production_orders SET status = 'IN_PROGRESS' WHERE production_order_id = ?").run(order.production_order_id);
-      db.prepare(
-        'INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, \'MATERIALS_ISSUED\', 0, ?, ?, ?)'
-      ).run(newId('PEVT'), order.production_order_id, `Issued BOM components from ${sourceWh}`, params.actor.userId, now);
+
+      await db.run(
+        `INSERT INTO production_order_material_issues (issue_record_id, production_order_id, warehouse_id, issued_by, issued_at, movement_ids_json)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        newId('POMI'),
+        order.production_order_id,
+        sourceWh,
+        params.actor.userId,
+        now,
+        JSON.stringify(movementIds)
+      );
+
+      await db.run(
+        "UPDATE production_orders SET status = 'IN_PROGRESS', materials_issued_at = ?, materials_issued_warehouse_id = ? WHERE production_order_id = ?",
+        now,
+        sourceWh,
+        order.production_order_id
+      );
+      await db.run(
+        "INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, 'MATERIALS_ISSUED', 0, ?, ?, ?)",
+        newId('PEVT'),
+        order.production_order_id,
+        `Issued BOM components from ${sourceWh}`,
+        params.actor.userId,
+        now
+      );
+    } else if (params.action === 'START') {
+      if (!['RELEASED', 'IN_PROGRESS'].includes(order.status)) {
+        throw new AppError(409, 'INVALID_STATE', `Order must be RELEASED before starting (${order.status}).`);
+      }
+      await db.run("UPDATE production_orders SET status = 'IN_PROGRESS' WHERE production_order_id = ?", order.production_order_id);
+      await db.run(
+        'INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        newId('PEVT'),
+        order.production_order_id,
+        params.stage || 'LINE_STARTED',
+        params.producedQty ?? 0,
+        params.note || 'Assembly execution started on shop floor',
+        params.actor.userId,
+        now
+      );
     } else if (params.action === 'PROGRESS') {
       if (!['RELEASED', 'IN_PROGRESS'].includes(order.status)) {
         throw new AppError(409, 'INVALID_STATE', 'Order must be RELEASED or IN_PROGRESS to record progress.');
       }
       const qty = params.producedQty ?? 0;
-      db.prepare("UPDATE production_orders SET status = 'IN_PROGRESS' WHERE production_order_id = ?").run(order.production_order_id);
-      db.prepare(
-        'INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(newId('PEVT'), order.production_order_id, params.stage || 'FINAL_ASSEMBLY', qty, params.note || 'Assembly progress logged', params.actor.userId, now);
+      await db.run("UPDATE production_orders SET status = 'IN_PROGRESS' WHERE production_order_id = ?", order.production_order_id);
+      await db.run(
+        'INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        newId('PEVT'),
+        order.production_order_id,
+        params.stage || 'FINAL_ASSEMBLY',
+        qty,
+        params.note || 'Assembly progress logged',
+        params.actor.userId,
+        now
+      );
     } else if (params.action === 'COMPLETE') {
       if (!['RELEASED', 'IN_PROGRESS'].includes(order.status)) {
         throw new AppError(409, 'INVALID_STATE', 'Order must be RELEASED or IN_PROGRESS to complete.');
       }
-      const qtyToComplete = params.producedQty ?? order.planned_qty - order.completed_qty;
+      const qtyToComplete = params.producedQty ?? Number(order.planned_qty) - Number(order.completed_qty);
       if (qtyToComplete <= 0) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Completion quantity must be positive.');
       }
-      const nextCompleted = order.completed_qty + qtyToComplete;
-      if (nextCompleted > order.planned_qty) {
+      const nextCompleted = Number(order.completed_qty) + qtyToComplete;
+      if (nextCompleted > Number(order.planned_qty)) {
         throw new AppError(409, 'OVER_COMPLETION', 'Completed quantity cannot exceed planned quantity.');
       }
       const targetFgWh = params.targetFgWarehouseId || 'WH-002';
-      const nextStatus = nextCompleted >= order.planned_qty ? 'COMPLETED' : 'IN_PROGRESS';
+      await assertWarehouseScope(db, params.actor, targetFgWh, 'target FG warehouse');
+      const nextStatus = nextCompleted >= Number(order.planned_qty) ? 'COMPLETED' : 'IN_PROGRESS';
 
-      db.prepare('UPDATE production_orders SET completed_qty = ?, status = ?, completed_at = ? WHERE production_order_id = ?').run(
+      await db.run(
+        'UPDATE production_orders SET completed_qty = ?, status = ?, completed_at = ? WHERE production_order_id = ?',
         nextCompleted,
         nextStatus,
         nextStatus === 'COMPLETED' ? now : null,
         order.production_order_id
       );
 
-      db.prepare(
-        'INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, \'PRODUCTION_COMPLETED\', ?, ?, ?, ?)'
-      ).run(newId('PEVT'), order.production_order_id, qtyToComplete, params.note || 'Completed units staged for Warehouse FG GRN', params.actor.userId, now);
+      await db.run(
+        "INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, 'PRODUCTION_COMPLETED', ?, ?, ?, ?)",
+        newId('PEVT'),
+        order.production_order_id,
+        qtyToComplete,
+        params.note || 'Completed units staged for Warehouse FG GRN',
+        params.actor.userId,
+        now
+      );
 
-      // Conflict Resolution #3: Create FG Receipt Reference (PENDING_GRN) — NEVER directly increment FG inventory_balances!
       const refId = newId('FGREF');
-      const refNum = nextDocNumber(db, 'fg_receipt_references', 'reference_number', 'FGR');
-      db.prepare(
+      const refNum = await nextDocNumber(db, 'fg_receipt_references', 'reference_number', 'FGR');
+      await db.run(
         `INSERT INTO fg_receipt_references (fg_receipt_ref_id, reference_number, production_order_id, model_id, target_warehouse_id, completed_qty, received_qty, status, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 'PENDING_GRN', ?, ?)`
-      ).run(refId, refNum, order.production_order_id, order.model_id, targetFgWh, qtyToComplete, params.actor.userId, now);
+         VALUES (?, ?, ?, ?, ?, ?, 0, 'PENDING_GRN', ?, ?)`,
+        refId,
+        refNum,
+        order.production_order_id,
+        order.model_id,
+        targetFgWh,
+        qtyToComplete,
+        params.actor.userId,
+        now
+      );
 
-      notifyRole(db, 'WAREHOUSE_STAFF', {
+      await notifyRole(db, 'WAREHOUSE_STAFF', {
         title: `Finished Goods Ready for GRN: ${refNum}`,
         message: `${qtyToComplete} finished vehicles from ${order.order_number} await Warehouse FG GRN posting.`,
         targetRoute: '/app/inventory/goods-receipts',
@@ -631,10 +1154,57 @@ export function executeProductionOrderAction(
         entityId: refId,
       });
     } else if (params.action === 'HOLD') {
-      db.prepare("UPDATE production_orders SET status = 'ON_HOLD' WHERE production_order_id = ?").run(order.production_order_id);
+      if (['COMPLETED', 'CANCELLED'].includes(order.status)) {
+        throw new AppError(409, 'INVALID_STATE', `Cannot place order on hold in status ${order.status}.`);
+      }
+      await db.run("UPDATE production_orders SET status = 'ON_HOLD' WHERE production_order_id = ?", order.production_order_id);
+      await db.run(
+        "INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, 'ON_HOLD', 0, ?, ?, ?)",
+        newId('PEVT'),
+        order.production_order_id,
+        params.note || 'Order placed on hold',
+        params.actor.userId,
+        now
+      );
+    } else if (params.action === 'RESUME') {
+      if (order.status !== 'ON_HOLD') {
+        throw new AppError(409, 'INVALID_STATE', `Only ON_HOLD orders can be resumed (${order.status}).`);
+      }
+      const priorExec = await db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM production_progress_events WHERE production_order_id = ? AND stage NOT IN ('RELEASED_TO_SHOPFLOOR', 'ON_HOLD', 'RESUMED', 'CANCELLED')",
+        order.production_order_id
+      );
+      const resumedStatus =
+        order.materials_issued_at || Number(order.completed_qty) > 0 || Number(priorExec?.cnt ?? 0) > 0
+          ? 'IN_PROGRESS'
+          : 'RELEASED';
+      await db.run('UPDATE production_orders SET status = ? WHERE production_order_id = ?', resumedStatus, order.production_order_id);
+      await db.run(
+        "INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, 'RESUMED', 0, ?, ?, ?)",
+        newId('PEVT'),
+        order.production_order_id,
+        params.note || `Order resumed from hold to ${resumedStatus}`,
+        params.actor.userId,
+        now
+      );
+    } else if (params.action === 'CANCEL') {
+      if (order.materials_issued_at || ['IN_PROGRESS', 'COMPLETED', 'CANCELLED'].includes(order.status)) {
+        throw new AppError(409, 'INVALID_STATE', 'Cannot cancel production order after materials have been issued or completion has started.');
+      }
+      await db.run("UPDATE production_orders SET status = 'CANCELLED' WHERE production_order_id = ?", order.production_order_id);
+      await db.run(
+        "INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, 'CANCELLED', 0, ?, ?, ?)",
+        newId('PEVT'),
+        order.production_order_id,
+        params.note || 'Order cancelled prior to material issue',
+        params.actor.userId,
+        now
+      );
+    } else {
+      throw new AppError(400, 'INVALID_ACTION', `Unsupported production order action: ${params.action}`);
     }
 
-    recordAuditLog(db, {
+    await recordAuditLog(db, {
       actorId: params.actor.userId,
       actorEmail: params.actor.email,
       action: `PRODUCTION_ORDER_${params.action}`,
@@ -648,4 +1218,72 @@ export function executeProductionOrderAction(
 
     return getProductionOrderDetail(db, order.production_order_id);
   });
+}
+
+/**
+ * P1 FR-PRD-10: Production Plan Attainment Analytics & Execution Comparison
+ * Keeps synthetic factory execution strictly separated from Toyota REAL_PUBLIC monthly production actuals.
+ */
+export async function getProductionAttainment(db: DbClient) {
+  const byFactoryAndModel = await db.all<{
+    factory_code: string;
+    factory_name: string;
+    model_code: string;
+    model_name: string;
+    order_count: number;
+    total_planned_qty: number;
+    total_completed_qty: number;
+    completed_orders: number;
+    override_releases: number;
+  }>(
+    `SELECT f.factory_code, f.factory_name, m.model_code, m.model_name,
+            COUNT(po.production_order_id) as order_count,
+            COALESCE(SUM(po.planned_qty), 0) as total_planned_qty,
+            COALESCE(SUM(po.completed_qty), 0) as total_completed_qty,
+            SUM(CASE WHEN po.status = 'COMPLETED' THEN 1 ELSE 0 END) as completed_orders,
+            SUM(CASE WHEN po.override_reason IS NOT NULL THEN 1 ELSE 0 END) as override_releases
+     FROM production_orders po
+     JOIN factories f ON f.factory_id = po.factory_id
+     JOIN vehicle_models_demo m ON m.model_id = po.model_id
+     WHERE po.status != 'CANCELLED'
+     GROUP BY f.factory_id, f.factory_code, f.factory_name, m.model_id, m.model_code, m.model_name
+     ORDER BY f.factory_code ASC, m.model_code ASC`
+  );
+
+  const totalPlanned = byFactoryAndModel.reduce((s, r) => s + Number(r.total_planned_qty), 0);
+  const totalCompleted = byFactoryAndModel.reduce((s, r) => s + Number(r.total_completed_qty), 0);
+
+  const publicProductionActuals = await db.all(
+    `SELECT period_code, region_code, value, yoy_rate, source_document_code
+     FROM public_supply_facts
+     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'PRODUCTION' AND period_grain = 'MONTHLY' AND region_code = 'GLOBAL'
+     ORDER BY period_code DESC
+     LIMIT 12`
+  );
+
+  return {
+    syntheticSummary: {
+      dataStatus: 'SYNTHETIC',
+      totalPlannedQty: totalPlanned,
+      totalCompletedQty: totalCompleted,
+      attainmentPct: totalPlanned > 0 ? Number(((totalCompleted / totalPlanned) * 100).toFixed(1)) : 0,
+      breakdown: byFactoryAndModel.map((r) => ({
+        ...r,
+        order_count: Number(r.order_count ?? 0),
+        total_planned_qty: Number(r.total_planned_qty ?? 0),
+        total_completed_qty: Number(r.total_completed_qty ?? 0),
+        completed_orders: Number(r.completed_orders ?? 0),
+        override_releases: Number(r.override_releases ?? 0),
+        attainmentPct:
+          Number(r.total_planned_qty) > 0
+            ? Number(((Number(r.total_completed_qty) / Number(r.total_planned_qty)) * 100).toFixed(1))
+            : 0,
+      })),
+    },
+    publicReferenceContext: {
+      dataStatus: 'REAL_PUBLIC',
+      note: 'Toyota Motor Corporation monthly global production actuals (separate statistical domain; never summed with synthetic MES orders).',
+      series: [...publicProductionActuals].reverse(),
+    },
+  };
 }

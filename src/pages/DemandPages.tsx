@@ -11,11 +11,23 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { CheckCircle2, Play, Plus, Rocket, Send } from 'lucide-react';
+import {
+  CheckCircle2,
+  Edit3,
+  GitBranch,
+  Play,
+  Plus,
+  RotateCcw,
+  Rocket,
+  Send,
+  Sparkles,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api.ts';
 import { useAuth } from '../lib/authContext.tsx';
 import { formatDomainToken, formatStatusLabel } from '../lib/format.ts';
-import { Link } from '../lib/router.tsx';
+import { Link, useRouter } from '../lib/router.tsx';
 import {
   AlertBanner,
   Button,
@@ -25,6 +37,7 @@ import {
   PageHeader,
   StatusBadge,
 } from '../components/ui/Primitives.tsx';
+import { TraceabilityModal } from '../components/ui/EntityExtensions.tsx';
 
 export function DemandSalesPage() {
   const [measureGroup, setMeasureGroup] = useState('SALES');
@@ -140,7 +153,7 @@ export function DemandSalesPage() {
   );
 }
 
-export function DemandForecastsPage() {
+export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: string }) {
   const { hasPermission } = useAuth();
   const [runs, setRuns] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
@@ -151,7 +164,9 @@ export function DemandForecastsPage() {
   const load = () => {
     apiFetch<any[]>('/demand/forecasts').then((list) => {
       setRuns(list);
-      if (list.length > 0 && !selected) {
+      if (detailForecastId) {
+        apiFetch(`/demand/forecasts/${detailForecastId}`).then(setSelected).catch(() => {});
+      } else if (list.length > 0 && !selected) {
         apiFetch(`/demand/forecasts/${list[0].forecast_run_id}`).then(setSelected).catch(() => {});
       }
     });
@@ -159,7 +174,7 @@ export function DemandForecastsPage() {
 
   useEffect(() => {
     load();
-  }, []);
+  }, [detailForecastId]);
 
   const handleRun = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -174,6 +189,21 @@ export function DemandForecastsPage() {
       setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Forecast failed.' });
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleReviewForecast = async (forecastRunId: string, status: 'APPROVED' | 'REJECTED') => {
+    setMsg(null);
+    try {
+      const updated = await apiFetch(`/demand/forecasts/${forecastRunId}/review`, {
+        method: 'POST',
+        body: { status, comment: `Reviewed via Demand Forecasts (${status})` },
+      });
+      setSelected(updated);
+      setMsg({ tone: 'success', text: `Forecast marked ${formatStatusLabel(status).toLowerCase()}.` });
+      load();
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Forecast review failed.' });
     }
   };
 
@@ -274,6 +304,20 @@ export function DemandForecastsPage() {
         <Card
           title={selected ? `Forecast ${selected.run_number} · ${formatDomainToken(selected.method)}` : 'Select a Forecast Run'}
           subtitle={selected ? `${selected.evaluation_note} · Bias: ${selected.bias ?? 'N/A'}%` : ''}
+          action={
+            selected &&
+            selected.status === 'GENERATED' &&
+            hasPermission('demand.approve') && (
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="primary" onClick={() => handleReviewForecast(selected.forecast_run_id, 'APPROVED')}>
+                  <CheckCircle2 className="w-3 h-3" /> Approve
+                </Button>
+                <Button size="sm" variant="danger" onClick={() => handleReviewForecast(selected.forecast_run_id, 'REJECTED')}>
+                  Reject
+                </Button>
+              </div>
+            )
+          }
           className="lg:col-span-7"
         >
           {selected ? (
@@ -308,31 +352,67 @@ export function DemandForecastsPage() {
   );
 }
 
-export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: string }) {
+export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { detailPlanId?: string; detailOrderId?: string }) {
   const { hasPermission } = useAuth();
+  const { navigate } = useRouter();
   const [plans, setPlans] = useState<any[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
+  const [recommendations, setRecommendations] = useState<{ advisoryOnly: boolean; note: string; recommendations: any[] } | null>(null);
   const [master, setMaster] = useState<any>(null);
   const [detail, setDetail] = useState<any>(null);
+  const [orderDetail, setOrderDetail] = useState<any>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editPlan, setEditPlan] = useState<any>(null);
   const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [editOrder, setEditOrder] = useState<any>(null);
+  const [commentModal, setCommentModal] = useState<{
+    kind: 'PLAN_TRANSITION' | 'ORDER_TRANSITION';
+    id: string;
+    action: string;
+    title: string;
+  } | null>(null);
+  const [commentText, setCommentText] = useState('');
+  const [traceTarget, setTraceTarget] = useState<{ entityType: string; entityId: string; label?: string } | null>(null);
   const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
-  const [planForm, setPlanForm] = useState({ planName: '', periodCode: '2026-12', regionId: 'REG_JP', modelId: 'MOD-001', forecastQty: 30, dealerOrderQty: 10, plannedQty: 40 });
-  const [orderForm, setOrderForm] = useState({ dealerId: 'DLR-001', regionId: 'REG_JP', requestedPeriod: '2026-12', requestedDate: '2026-12-15', modelId: 'MOD-001', quantity: 10, notes: '' });
+  const [planForm, setPlanForm] = useState({
+    planName: '',
+    periodCode: '2026-12',
+    regionId: 'REG_JP',
+    lines: [{ modelId: 'MOD-001', forecastQty: 30, dealerOrderQty: 10, plannedQty: 40 }],
+  });
+  const [orderForm, setOrderForm] = useState({
+    dealerId: 'DLR-001',
+    regionId: 'REG_JP',
+    requestedPeriod: '2026-12',
+    requestedDate: '2026-12-15',
+    notes: '',
+    submitImmediately: true,
+    lines: [{ modelId: 'MOD-001', quantity: 10 }],
+  });
 
   const load = () => {
     apiFetch<any[]>('/demand/plans').then(setPlans).catch(() => {});
     apiFetch<any[]>('/demand/dealer-orders').then(setOrders).catch(() => {});
+    apiFetch<{ advisoryOnly: boolean; note: string; recommendations: any[] }>('/demand/dealer-orders/recommendations')
+      .then(setRecommendations)
+      .catch(() => {});
     apiFetch('/master-data').then(setMaster).catch(() => {});
     if (detailPlanId) {
       apiFetch(`/demand/plans/${detailPlanId}`).then(setDetail).catch(() => {});
+    } else {
+      setDetail(null);
+    }
+    if (detailOrderId) {
+      apiFetch(`/demand/dealer-orders/${detailOrderId}`).then(setOrderDetail).catch(() => {});
+    } else {
+      setOrderDetail(null);
     }
   };
 
   useEffect(() => {
     load();
-  }, [detailPlanId]);
+  }, [detailPlanId, detailOrderId]);
 
   const handleCreatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -344,15 +424,51 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
           planName: planForm.planName,
           periodCode: planForm.periodCode,
           regionId: planForm.regionId,
-          lines: [{ modelId: planForm.modelId, forecastQty: Number(planForm.forecastQty), dealerOrderQty: Number(planForm.dealerOrderQty), plannedQty: Number(planForm.plannedQty) }],
+          lines: planForm.lines.map((l) => ({
+            modelId: l.modelId,
+            forecastQty: Number(l.forecastQty),
+            dealerOrderQty: Number(l.dealerOrderQty),
+            plannedQty: Number(l.plannedQty),
+          })),
         },
       });
       setModalOpen(false);
-      setPlanForm({ ...planForm, planName: '' });
+      setPlanForm({
+        planName: '',
+        periodCode: '2026-12',
+        regionId: 'REG_JP',
+        lines: [{ modelId: 'MOD-001', forecastQty: 30, dealerOrderQty: 10, plannedQty: 40 }],
+      });
       setMsg({ tone: 'success', text: 'Demand plan created in draft status.' });
       load();
     } catch (err) {
       setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to create demand plan.' });
+    }
+  };
+
+  const handleSaveEditPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editPlan) return;
+    setMsg(null);
+    try {
+      await apiFetch(`/demand/plans/${editPlan.demand_plan_id}`, {
+        method: 'PATCH',
+        body: {
+          planName: editPlan.plan_name,
+          periodCode: editPlan.period_code,
+          lines: (editPlan.lines || []).map((l: any) => ({
+            modelId: l.modelId,
+            forecastQty: Number(l.forecastQty),
+            dealerOrderQty: Number(l.dealerOrderQty),
+            plannedQty: Number(l.plannedQty),
+          })),
+        },
+      });
+      setEditPlan(null);
+      setMsg({ tone: 'success', text: 'Draft demand plan updated.' });
+      load();
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unable to update demand plan.' });
     }
   };
 
@@ -368,30 +484,104 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
           requestedPeriod: orderForm.requestedPeriod,
           requestedDate: orderForm.requestedDate,
           notes: orderForm.notes,
-          submitImmediately: true,
-          lines: [{ modelId: orderForm.modelId, quantity: Number(orderForm.quantity) }],
+          submitImmediately: orderForm.submitImmediately,
+          lines: orderForm.lines.map((l) => ({ modelId: l.modelId, quantity: Number(l.quantity) })),
         },
       });
       setOrderModalOpen(false);
-      setMsg({ tone: 'success', text: 'Dealer order created and submitted for approval.' });
+      setMsg({
+        tone: 'success',
+        text: orderForm.submitImmediately ? 'Dealer order created and submitted for approval.' : 'Dealer order saved in draft.',
+      });
       load();
     } catch (err) {
       setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to create dealer order.' });
     }
   };
 
-  const transitionPlan = async (id: string, action: string) => {
+  const handleSaveEditOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editOrder) return;
     setMsg(null);
     try {
-      await apiFetch(`/demand/plans/${id}/transition`, {
-        method: 'POST',
-        body: { action, comment: action === 'REVISE' ? 'Revised by Sales Planner' : undefined },
+      await apiFetch(`/demand/dealer-orders/${editOrder.dealer_order_id}`, {
+        method: 'PATCH',
+        body: {
+          requestedPeriod: editOrder.requested_period,
+          requestedDate: editOrder.requested_date,
+          notes: editOrder.notes,
+          lines: (editOrder.lines || []).map((l: any) => ({ modelId: l.modelId, quantity: Number(l.quantity) })),
+        },
       });
-      setMsg({ tone: 'success', text: `Demand plan updated (${formatDomainToken(action)}).` });
+      setEditOrder(null);
+      setMsg({ tone: 'success', text: 'Draft dealer order updated.' });
+      load();
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unable to update dealer order.' });
+    }
+  };
+
+  const transitionPlan = async (id: string, action: string, comment?: string) => {
+    setMsg(null);
+    try {
+      const res = await apiFetch<any>(`/demand/plans/${id}/transition`, {
+        method: 'POST',
+        body: { action, comment: comment || undefined },
+      });
+      if (action === 'REVISE' && res?.nextDraftPlanId) {
+        setMsg({
+          tone: 'success',
+          text: `Plan revised. Cloned new draft ${res.nextDraftPlan?.plan_number || res.nextDraftPlanId} (v${res.nextDraftPlan?.version || 2}).`,
+        });
+        navigate(`/app/demand/plans/${res.nextDraftPlanId}`);
+      } else {
+        setMsg({ tone: 'success', text: `Demand plan updated (${formatDomainToken(action)}).` });
+      }
       load();
     } catch (err) {
       setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Transition failed.' });
     }
+  };
+
+  const transitionOrder = async (id: string, targetStatus: string, comment?: string) => {
+    setMsg(null);
+    try {
+      await apiFetch(`/demand/dealer-orders/${id}/transition`, {
+        method: 'POST',
+        body: { targetStatus, comment: comment || undefined },
+      });
+      setMsg({ tone: 'success', text: `Dealer order marked ${formatStatusLabel(targetStatus).toLowerCase()}.` });
+      load();
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Dealer order update failed.' });
+    }
+  };
+
+  const handleCommentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentModal) return;
+    const modal = commentModal;
+    const reason = commentText.trim();
+    setCommentModal(null);
+    setCommentText('');
+    if (modal.kind === 'PLAN_TRANSITION') {
+      await transitionPlan(modal.id, modal.action, reason);
+    } else {
+      await transitionOrder(modal.id, modal.action, reason);
+    }
+  };
+
+  const useRecommendation = (rec: any) => {
+    setOrderForm({
+      dealerId: rec.dealerId,
+      regionId: rec.regionId,
+      requestedPeriod: '2026-12',
+      requestedDate: '2026-12-15',
+      notes: `Replenishment advisory: ${rec.rationale}`,
+      submitImmediately: true,
+      lines: [{ modelId: rec.modelId, quantity: rec.recommendedQty }],
+    });
+    setOrderModalOpen(true);
   };
 
   return (
@@ -415,12 +605,39 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
       {detail && (
-        <Card title={`Demand Plan: ${detail.plan_number}`} subtitle={detail.plan_name} action={<StatusBadge status={detail.status} />}>
+        <Card
+          title={`Demand Plan: ${detail.plan_number} · v${detail.version || 1}`}
+          subtitle={`${detail.plan_name}${detail.parent_plan_id ? ` · Cloned from ${detail.parent_plan_id}` : ''}`}
+          action={
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setTraceTarget({ entityType: 'DEMAND_PLAN', entityId: detail.demand_plan_id, label: detail.plan_number })}
+              >
+                <GitBranch className="w-3.5 h-3.5" /> Traceability
+              </Button>
+              <StatusBadge status={detail.status} />
+            </div>
+          }
+        >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs mb-4">
             <div><span className="text-[#64748B]">Period:</span> <strong className="font-mono">{detail.period_code}</strong></div>
             <div><span className="text-[#64748B]">Approved By:</span> <strong>{detail.approved_by_name || 'Pending'}</strong></div>
             <div><span className="text-[#64748B]">Released By:</span> <strong>{detail.released_by_name || 'Not yet released'}</strong></div>
           </div>
+          {(detail.lines || []).length > 0 && (
+            <div className="mb-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              {detail.lines.map((l: any) => (
+                <div key={l.line_id} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                  <div className="font-mono font-bold text-[#0F172A]">{l.model_code} · {l.model_name}</div>
+                  <div className="font-mono tabular-nums text-[#475569] mt-0.5">
+                    Forecast {l.forecast_qty} · Dealer Orders {l.dealer_order_qty} · Planned {l.planned_qty}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="text-xs font-semibold mb-2">Workflow History</div>
           <div className="space-y-1.5">
             {(detail.events || []).map((ev: any) => (
@@ -433,6 +650,28 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
                 {')'}
               </div>
             ))}
+          </div>
+        </Card>
+      )}
+
+      {orderDetail && (
+        <Card
+          title={`Dealer Order · ${orderDetail.order_number}`}
+          subtitle={`${orderDetail.dealer_name} · Requested Period ${orderDetail.requested_period} · Requested Date ${orderDetail.requested_date}`}
+          action={<StatusBadge status={orderDetail.status} />}
+        >
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {(orderDetail.lines || []).map((l: any) => (
+                <div key={l.dealer_order_line_id} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                  <div className="font-mono font-bold text-[#0F172A]">{l.model_code} · {l.model_name}</div>
+                  <div className="font-mono tabular-nums text-[#475569] mt-0.5">
+                    Requested {l.quantity} · Fulfilled {l.fulfilled_qty}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {orderDetail.notes && <p className="text-[#475569]">Notes: {orderDetail.notes}</p>}
           </div>
         </Card>
       )}
@@ -453,10 +692,13 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
             <tbody className="divide-y divide-[#EEF2F6]">
               {plans.map((p) => {
                 const total = (p.lines || []).reduce((s: number, l: any) => s + Number(l.planned_qty), 0);
+                const firstLine = p.lines?.[0];
                 return (
                   <tr key={p.demand_plan_id} className="hover:bg-[#F8FAFC]">
                     <td className="py-2.5 px-3 font-mono font-bold">
-                      <Link to={`/app/demand/plans/${p.demand_plan_id}`} className="text-[#3979C9] hover:underline">{p.plan_number}</Link>
+                      <Link to={`/app/demand/plans/${p.demand_plan_id}`} className="text-[#3979C9] hover:underline">
+                        {p.plan_number} {p.version > 1 ? `v${p.version}` : ''}
+                      </Link>
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="font-medium text-[#0F172A]">{p.plan_name}</div>
@@ -465,22 +707,98 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
                     <td className="py-2.5 px-3 font-mono tabular-nums">{p.period_code}</td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">{total}</td>
                     <td className="py-2.5 px-3"><StatusBadge status={p.status} /></td>
-                    <td className="py-2.5 px-3 text-right space-x-2">
+                    <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
                       {hasPermission('demand.write') && p.status === 'DRAFT' && (
-                        <Button size="sm" variant="secondary" onClick={() => transitionPlan(p.demand_plan_id, 'SUBMIT')}>
-                          <Send className="w-3 h-3" /> Submit
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              setEditPlan({
+                                demand_plan_id: p.demand_plan_id,
+                                plan_name: p.plan_name,
+                                period_code: p.period_code,
+                                lines: (p.lines?.length ? p.lines : [firstLine]).filter(Boolean).map((l: any) => ({
+                                  modelId: l.model_id || 'MOD-001',
+                                  forecastQty: l.forecast_qty ?? total,
+                                  dealerOrderQty: l.dealer_order_qty ?? 0,
+                                  plannedQty: l.planned_qty ?? total,
+                                })),
+                              })
+                            }
+                          >
+                            <Edit3 className="w-3 h-3" /> Edit
+                          </Button>
+                          <Button size="sm" variant="secondary" onClick={() => transitionPlan(p.demand_plan_id, 'SUBMIT')}>
+                            <Send className="w-3 h-3" /> Submit
+                          </Button>
+                        </>
                       )}
                       {hasPermission('demand.approve') && p.status === 'UNDER_REVIEW' && (
-                        <Button size="sm" variant="primary" onClick={() => transitionPlan(p.demand_plan_id, 'APPROVE')}>
-                          <CheckCircle2 className="w-3 h-3" /> Approve
-                        </Button>
+                        <>
+                          <Button size="sm" variant="primary" onClick={() => transitionPlan(p.demand_plan_id, 'APPROVE')}>
+                            <CheckCircle2 className="w-3 h-3" /> Approve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() =>
+                              setCommentModal({
+                                kind: 'PLAN_TRANSITION',
+                                id: p.demand_plan_id,
+                                action: 'REJECT',
+                                title: `Reject Plan ${p.plan_number}`,
+                              })
+                            }
+                          >
+                            <XCircle className="w-3 h-3" /> Reject
+                          </Button>
+                        </>
                       )}
                       {hasPermission('demand.release') && p.status === 'APPROVED' && (
                         <Button size="sm" variant="amber" onClick={() => transitionPlan(p.demand_plan_id, 'RELEASE_TO_PRODUCTION')}>
-                          <Rocket className="w-3 h-3" /> Release to Production
+                          <Rocket className="w-3 h-3" /> Release
                         </Button>
                       )}
+                      {hasPermission('demand.write') && ['APPROVED', 'RELEASED_TO_PRODUCTION', 'UNDER_REVIEW'].includes(p.status) && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setCommentModal({
+                              kind: 'PLAN_TRANSITION',
+                              id: p.demand_plan_id,
+                              action: 'REVISE',
+                              title: `Revise Plan ${p.plan_number} (Creates New Draft Version)`,
+                            })
+                          }
+                        >
+                          <RotateCcw className="w-3 h-3" /> Revise
+                        </Button>
+                      )}
+                      {hasPermission('demand.write') && ['DRAFT', 'UNDER_REVIEW', 'APPROVED'].includes(p.status) && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setCommentModal({
+                              kind: 'PLAN_TRANSITION',
+                              id: p.demand_plan_id,
+                              action: 'CANCEL',
+                              title: `Cancel Plan ${p.plan_number}`,
+                            })
+                          }
+                        >
+                          Cancel
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setTraceTarget({ entityType: 'DEMAND_PLAN', entityId: p.demand_plan_id, label: p.plan_number })}
+                      >
+                        <GitBranch className="w-3 h-3" />
+                      </Button>
                     </td>
                   </tr>
                 );
@@ -489,6 +807,50 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
           </table>
         </div>
       </Card>
+
+      {recommendations && recommendations.recommendations.length > 0 && (
+        <Card
+          title="Dealer Replenishment Advisory (TOSS Rules)"
+          subtitle={recommendations.note}
+          provenance="SYNTHETIC"
+          action={<span className="text-[11px] font-semibold text-[#92400E]">Advisory only · Manual submission required</span>}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">Dealer</th>
+                  <th className="py-2 px-3 font-semibold">Model (ABC)</th>
+                  <th className="py-2 px-3 font-semibold text-right">Dealer Avail</th>
+                  <th className="py-2 px-3 font-semibold text-right">Open Orders</th>
+                  <th className="py-2 px-3 font-semibold text-right">Suggested Qty</th>
+                  <th className="py-2 px-3 font-semibold">Rationale</th>
+                  <th className="py-2 px-3 font-semibold text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F6]">
+                {recommendations.recommendations.slice(0, 8).map((rec) => (
+                  <tr key={`${rec.dealerId}-${rec.modelId}`} className="hover:bg-[#F8FAFC]">
+                    <td className="py-2 px-3 font-medium text-[#0F172A]">{rec.dealerName}</td>
+                    <td className="py-2 px-3 font-mono">{rec.modelCode} · ABC-{rec.abcClass}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{rec.dealerOnHandFg}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{rec.openDealerOrderQty}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-[#1E4D8C]">+{rec.recommendedQty}</td>
+                    <td className="py-2 px-3 text-[#475569]">{rec.rationale}</td>
+                    <td className="py-2 px-3 text-right">
+                      {hasPermission('demand.write') && (
+                        <Button size="sm" variant="secondary" onClick={() => useRecommendation(rec)}>
+                          <Sparkles className="w-3 h-3" /> Prefill Order
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       <Card title="Dealer Orders">
         <div className="overflow-x-auto">
@@ -500,18 +862,85 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
                 <th className="py-2.5 px-3 font-semibold">Period</th>
                 <th className="py-2.5 px-3 font-semibold">Model & Qty</th>
                 <th className="py-2.5 px-3 font-semibold">Status</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EEF2F6]">
               {orders.map((o) => (
                 <tr key={o.dealer_order_id} className="hover:bg-[#F8FAFC]">
-                  <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">{o.order_number}</td>
+                  <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
+                    <Link to={`/app/demand/dealer-orders/${o.dealer_order_id}`} className="text-[#3979C9] hover:underline">
+                      {o.order_number}
+                    </Link>
+                  </td>
                   <td className="py-2.5 px-3">{o.dealer_name}</td>
                   <td className="py-2.5 px-3 font-mono tabular-nums">{o.requested_period}</td>
                   <td className="py-2.5 px-3 font-mono tabular-nums">
                     {(o.lines || []).map((l: any) => `${l.model_code}: ${l.quantity} (fulfilled ${l.fulfilled_qty})`).join(', ')}
                   </td>
                   <td className="py-2.5 px-3"><StatusBadge status={o.status} /></td>
+                  <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
+                    {hasPermission('demand.write') && o.status === 'DRAFT' && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setEditOrder({
+                              dealer_order_id: o.dealer_order_id,
+                              order_number: o.order_number,
+                              requested_period: o.requested_period,
+                              requested_date: o.requested_date || '2026-12-15',
+                              notes: o.notes || '',
+                              lines: (o.lines || []).map((l: any) => ({ modelId: l.model_id, quantity: l.quantity })),
+                            })
+                          }
+                        >
+                          <Edit3 className="w-3 h-3" /> Edit
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={() => transitionOrder(o.dealer_order_id, 'SUBMITTED')}>
+                          Submit
+                        </Button>
+                      </>
+                    )}
+                    {hasPermission('demand.approve') && o.status === 'SUBMITTED' && (
+                      <>
+                        <Button size="sm" variant="primary" onClick={() => transitionOrder(o.dealer_order_id, 'APPROVED')}>
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() =>
+                            setCommentModal({
+                              kind: 'ORDER_TRANSITION',
+                              id: o.dealer_order_id,
+                              action: 'REJECTED',
+                              title: `Reject Order ${o.order_number}`,
+                            })
+                          }
+                        >
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                    {hasPermission('demand.write') && !['FULFILLED', 'CANCELLED', 'REJECTED'].includes(o.status) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setCommentModal({
+                            kind: 'ORDER_TRANSITION',
+                            id: o.dealer_order_id,
+                            action: 'CANCELLED',
+                            title: `Cancel Order ${o.order_number}`,
+                          })
+                        }
+                      >
+                        Cancel
+                      </Button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -537,23 +966,179 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">Vehicle Model</label>
-              <select value={planForm.modelId} onChange={(e) => setPlanForm({ ...planForm, modelId: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white">
-                {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code} — {m.model_name}</option>)}
-              </select>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="font-semibold">Model Plan Lines ({planForm.lines.length})</label>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  setPlanForm({
+                    ...planForm,
+                    lines: [...planForm.lines, { modelId: master?.models?.[1]?.model_id || 'MOD-001', forecastQty: 20, dealerOrderQty: 5, plannedQty: 25 }],
+                  })
+                }
+              >
+                <Plus className="w-3 h-3" /> Add Line
+              </Button>
             </div>
-            <div>
-              <label className="block font-semibold mb-1">Planned Quantity</label>
-              <input type="number" min={1} required value={planForm.plannedQty} onChange={(e) => setPlanForm({ ...planForm, plannedQty: Number(e.target.value) })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
-            </div>
+            {planForm.lines.map((line, idx) => (
+              <div key={idx} className="grid grid-cols-12 gap-2 items-end p-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                <div className="col-span-5">
+                  <label className="block text-[11px] font-semibold mb-0.5">Vehicle Model</label>
+                  <select
+                    value={line.modelId}
+                    onChange={(e) => {
+                      const lines = [...planForm.lines];
+                      lines[idx] = { ...lines[idx], modelId: e.target.value };
+                      setPlanForm({ ...planForm, lines });
+                    }}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                  </select>
+                </div>
+                <div className="col-span-3">
+                  <label className="block text-[11px] font-semibold mb-0.5">Forecast</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={line.forecastQty}
+                    onChange={(e) => {
+                      const lines = [...planForm.lines];
+                      lines[idx] = { ...lines[idx], forecastQty: Number(e.target.value) };
+                      setPlanForm({ ...planForm, lines });
+                    }}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg font-mono bg-white"
+                  />
+                </div>
+                <div className="col-span-3">
+                  <label className="block text-[11px] font-semibold mb-0.5">Planned</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={line.plannedQty}
+                    onChange={(e) => {
+                      const lines = [...planForm.lines];
+                      lines[idx] = { ...lines[idx], plannedQty: Number(e.target.value) };
+                      setPlanForm({ ...planForm, lines });
+                    }}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg font-mono bg-white"
+                  />
+                </div>
+                <div className="col-span-1 text-right">
+                  {planForm.lines.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setPlanForm({ ...planForm, lines: planForm.lines.filter((_, i) => i !== idx) })}
+                      className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                      aria-label="Remove line"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
           <Button type="submit" variant="primary" className="w-full">Create Draft Plan</Button>
         </form>
       </Modal>
 
-      <Modal open={orderModalOpen} title="Create & Submit Dealer Order" onClose={() => setOrderModalOpen(false)}>
+      <Modal open={Boolean(editPlan)} title="Edit Draft Demand Plan" onClose={() => setEditPlan(null)}>
+        {editPlan && (
+          <form onSubmit={handleSaveEditPlan} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Plan Name</label>
+                <input type="text" required value={editPlan.plan_name} onChange={(e) => setEditPlan({ ...editPlan, plan_name: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Period Code</label>
+                <input type="text" required value={editPlan.period_code} onChange={(e) => setEditPlan({ ...editPlan, period_code: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="font-semibold">Model Lines</label>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setEditPlan({
+                      ...editPlan,
+                      lines: [...(editPlan.lines || []), { modelId: master?.models?.[0]?.model_id || 'MOD-001', forecastQty: 20, dealerOrderQty: 0, plannedQty: 20 }],
+                    })
+                  }
+                >
+                  <Plus className="w-3 h-3" /> Add Line
+                </Button>
+              </div>
+              {(editPlan.lines || []).map((line: any, idx: number) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-end p-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                  <div className="col-span-5">
+                    <select
+                      value={line.modelId}
+                      onChange={(e) => {
+                        const lines = [...editPlan.lines];
+                        lines[idx] = { ...lines[idx], modelId: e.target.value };
+                        setEditPlan({ ...editPlan, lines });
+                      }}
+                      className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                    >
+                      {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                    </select>
+                  </div>
+                  <div className="col-span-3">
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={line.forecastQty}
+                      onChange={(e) => {
+                        const lines = [...editPlan.lines];
+                        lines[idx] = { ...lines[idx], forecastQty: Number(e.target.value) };
+                        setEditPlan({ ...editPlan, lines });
+                      }}
+                      className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg font-mono bg-white"
+                    />
+                  </div>
+                  <div className="col-span-3">
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={line.plannedQty}
+                      onChange={(e) => {
+                        const lines = [...editPlan.lines];
+                        lines[idx] = { ...lines[idx], plannedQty: Number(e.target.value) };
+                        setEditPlan({ ...editPlan, lines });
+                      }}
+                      className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg font-mono bg-white"
+                    />
+                  </div>
+                  <div className="col-span-1 text-right">
+                    {editPlan.lines.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setEditPlan({ ...editPlan, lines: editPlan.lines.filter((_: any, i: number) => i !== idx) })}
+                        className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <Button type="submit" variant="primary" className="w-full">Save Draft Changes</Button>
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={orderModalOpen} title="Create Dealer Order" onClose={() => setOrderModalOpen(false)}>
         <form onSubmit={handleCreateOrder} className="space-y-3 text-xs">
           <div>
             <label className="block font-semibold mb-1">Dealer</label>
@@ -561,17 +1146,64 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
               {(master?.dealers || []).map((d: any) => <option key={d.dealer_id} value={d.dealer_id}>{d.dealer_name}</option>)}
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">Vehicle Model</label>
-              <select value={orderForm.modelId} onChange={(e) => setOrderForm({ ...orderForm, modelId: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white">
-                {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
-              </select>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="font-semibold">Vehicle Lines ({orderForm.lines.length})</label>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  setOrderForm({
+                    ...orderForm,
+                    lines: [...orderForm.lines, { modelId: master?.models?.[1]?.model_id || 'MOD-001', quantity: 5 }],
+                  })
+                }
+              >
+                <Plus className="w-3 h-3" /> Add Model
+              </Button>
             </div>
-            <div>
-              <label className="block font-semibold mb-1">Quantity</label>
-              <input type="number" min={1} required value={orderForm.quantity} onChange={(e) => setOrderForm({ ...orderForm, quantity: Number(e.target.value) })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
-            </div>
+            {orderForm.lines.map((line, idx) => (
+              <div key={idx} className="grid grid-cols-12 gap-2 items-center p-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                <div className="col-span-7">
+                  <select
+                    value={line.modelId}
+                    onChange={(e) => {
+                      const lines = [...orderForm.lines];
+                      lines[idx] = { ...lines[idx], modelId: e.target.value };
+                      setOrderForm({ ...orderForm, lines });
+                    }}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                  </select>
+                </div>
+                <div className="col-span-4">
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={line.quantity}
+                    onChange={(e) => {
+                      const lines = [...orderForm.lines];
+                      lines[idx] = { ...lines[idx], quantity: Number(e.target.value) };
+                      setOrderForm({ ...orderForm, lines });
+                    }}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg font-mono bg-white"
+                  />
+                </div>
+                <div className="col-span-1 text-right">
+                  {orderForm.lines.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setOrderForm({ ...orderForm, lines: orderForm.lines.filter((_, i) => i !== idx) })}
+                      className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -583,9 +1215,119 @@ export function DemandPlansAndOrdersPage({ detailPlanId }: { detailPlanId?: stri
               <input type="date" required value={orderForm.requestedDate} onChange={(e) => setOrderForm({ ...orderForm, requestedDate: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
             </div>
           </div>
-          <Button type="submit" variant="primary" className="w-full">Submit Dealer Order</Button>
+          <div>
+            <label className="block font-semibold mb-1">Notes</label>
+            <input type="text" value={orderForm.notes} onChange={(e) => setOrderForm({ ...orderForm, notes: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg" />
+          </div>
+          <label className="flex items-center gap-2 text-[#475569]">
+            <input type="checkbox" checked={orderForm.submitImmediately} onChange={(e) => setOrderForm({ ...orderForm, submitImmediately: e.target.checked })} />
+            <span>Submit immediately for approval (uncheck to save as Draft)</span>
+          </label>
+          <Button type="submit" variant="primary" className="w-full">
+            {orderForm.submitImmediately ? 'Submit Dealer Order' : 'Save Draft Order'}
+          </Button>
         </form>
       </Modal>
+
+      <Modal open={Boolean(editOrder)} title={`Edit Draft Order · ${editOrder?.order_number || ''}`} onClose={() => setEditOrder(null)}>
+        {editOrder && (
+          <form onSubmit={handleSaveEditOrder} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Requested Period</label>
+                <input type="text" required value={editOrder.requested_period} onChange={(e) => setEditOrder({ ...editOrder, requested_period: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Requested Date</label>
+                <input type="date" required value={editOrder.requested_date} onChange={(e) => setEditOrder({ ...editOrder, requested_date: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="font-semibold">Vehicle Lines</label>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setEditOrder({
+                      ...editOrder,
+                      lines: [...(editOrder.lines || []), { modelId: master?.models?.[0]?.model_id || 'MOD-001', quantity: 5 }],
+                    })
+                  }
+                >
+                  <Plus className="w-3 h-3" /> Add Model
+                </Button>
+              </div>
+              {(editOrder.lines || []).map((line: any, idx: number) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-center p-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                  <div className="col-span-7">
+                    <select
+                      value={line.modelId}
+                      onChange={(e) => {
+                        const lines = [...editOrder.lines];
+                        lines[idx] = { ...lines[idx], modelId: e.target.value };
+                        setEditOrder({ ...editOrder, lines });
+                      }}
+                      className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                    >
+                      {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                    </select>
+                  </div>
+                  <div className="col-span-4">
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={line.quantity}
+                      onChange={(e) => {
+                        const lines = [...editOrder.lines];
+                        lines[idx] = { ...lines[idx], quantity: Number(e.target.value) };
+                        setEditOrder({ ...editOrder, lines });
+                      }}
+                      className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg font-mono bg-white"
+                    />
+                  </div>
+                  <div className="col-span-1 text-right">
+                    {editOrder.lines.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setEditOrder({ ...editOrder, lines: editOrder.lines.filter((_: any, i: number) => i !== idx) })}
+                        className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Notes</label>
+              <input type="text" value={editOrder.notes || ''} onChange={(e) => setEditOrder({ ...editOrder, notes: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg" />
+            </div>
+            <Button type="submit" variant="primary" className="w-full">Save Draft Order</Button>
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={Boolean(commentModal)} title={commentModal?.title || 'Provide Reason'} onClose={() => setCommentModal(null)}>
+        <form onSubmit={handleCommentSubmit} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold mb-1">Reason / Comment</label>
+            <textarea
+              rows={3}
+              required
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              placeholder="Document reason for this transition..."
+              className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+            />
+          </div>
+          <Button type="submit" variant="primary" className="w-full">Confirm Action</Button>
+        </form>
+      </Modal>
+
+      <TraceabilityModal target={traceTarget} onClose={() => setTraceTarget(null)} />
     </div>
   );
 }

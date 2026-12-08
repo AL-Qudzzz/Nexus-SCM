@@ -1,24 +1,218 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from './adapter.ts';
+import { runPostgresMigrations } from './pgPool.ts';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
-export function applyMigrations(db: DatabaseSync): void {
-  db.exec(`
+async function hasColumn(db: DbClient, table: string, column: string): Promise<boolean> {
+  const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
+  return cols.some((c) => c.name === column);
+}
+
+export async function applyMigrations(db: DbClient): Promise<void> {
+  if (db.engine === 'postgresql') {
+    await runPostgresMigrations();
+    return;
+  }
+
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
 
-  const applied = db
-    .prepare('SELECT version FROM schema_migrations WHERE version = ?')
-    .get(SCHEMA_VERSION) as { version: number } | undefined;
-
-  if (applied) {
+  const appliedV2 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 2');
+  if (appliedV2) {
     return;
   }
 
-  db.exec(`
+  const appliedV1 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 1');
+
+  if (appliedV1) {
+    await db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      await db.exec('BEGIN IMMEDIATE;');
+      if (!(await hasColumn(db, 'demand_plans', 'parent_plan_id'))) {
+        await db.exec('ALTER TABLE demand_plans ADD COLUMN parent_plan_id TEXT NULL;');
+      }
+      if (!(await hasColumn(db, 'production_orders', 'materials_issued_at'))) {
+        await db.exec('ALTER TABLE production_orders ADD COLUMN materials_issued_at TEXT NULL;');
+        await db.exec('ALTER TABLE production_orders ADD COLUMN materials_issued_warehouse_id TEXT NULL;');
+      }
+      if (!(await hasColumn(db, 'stock_transfers', 'approved_at'))) {
+        await db.exec('ALTER TABLE stock_transfers ADD COLUMN approved_at TEXT NULL;');
+      }
+      if (!(await hasColumn(db, 'allocation_plans', 'approved_at'))) {
+        await db.exec('ALTER TABLE allocation_plans ADD COLUMN approved_at TEXT NULL;');
+      }
+      if (!(await hasColumn(db, 'background_jobs', 'attempts'))) {
+        await db.exec('ALTER TABLE background_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;');
+        await db.exec('ALTER TABLE background_jobs ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3;');
+        await db.exec('ALTER TABLE background_jobs ADD COLUMN progress_pct INTEGER NOT NULL DEFAULT 0;');
+        await db.exec('ALTER TABLE background_jobs ADD COLUMN progress_message TEXT NULL;');
+        await db.exec('ALTER TABLE background_jobs ADD COLUMN heartbeat_at TEXT NULL;');
+        await db.exec('ALTER TABLE background_jobs ADD COLUMN dead_lettered_at TEXT NULL;');
+        await db.exec('ALTER TABLE background_jobs ADD COLUMN payload_json TEXT NULL;');
+      }
+
+      // Rebuild tables whose CHECK constraints expanded in v2
+      await db.exec(`
+        CREATE TABLE demand_plans_v2 (
+          demand_plan_id TEXT PRIMARY KEY,
+          plan_number TEXT NOT NULL UNIQUE,
+          plan_name TEXT NOT NULL,
+          period_code TEXT NOT NULL,
+          region_id TEXT NOT NULL REFERENCES regions(region_id),
+          forecast_run_id TEXT NULL REFERENCES forecast_runs(forecast_run_id),
+          version INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'UNDER_REVIEW', 'APPROVED', 'RELEASED_TO_PRODUCTION', 'REJECTED', 'REVISED', 'CANCELLED')),
+          revision_reason TEXT NULL,
+          parent_plan_id TEXT NULL,
+          created_by TEXT NOT NULL REFERENCES users(user_id),
+          created_at TEXT NOT NULL,
+          approved_by TEXT NULL REFERENCES users(user_id),
+          approved_at TEXT NULL,
+          released_by TEXT NULL REFERENCES users(user_id),
+          released_at TEXT NULL,
+          data_status TEXT NOT NULL DEFAULT 'SYNTHETIC',
+          is_synthetic INTEGER NOT NULL DEFAULT 1
+        );
+        INSERT INTO demand_plans_v2 SELECT demand_plan_id, plan_number, plan_name, period_code, region_id, forecast_run_id, version, status, revision_reason, parent_plan_id, created_by, created_at, approved_by, approved_at, released_by, released_at, data_status, is_synthetic FROM demand_plans;
+        DROP TABLE demand_plans;
+        ALTER TABLE demand_plans_v2 RENAME TO demand_plans;
+
+        CREATE TABLE stock_transfers_v2 (
+          transfer_id TEXT PRIMARY KEY,
+          transfer_number TEXT NOT NULL UNIQUE,
+          origin_warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+          destination_warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+          item_type TEXT NOT NULL CHECK (item_type IN ('PART', 'FINISHED_GOOD')),
+          item_id TEXT NOT NULL,
+          requested_qty REAL NOT NULL CHECK (requested_qty > 0),
+          dispatched_qty REAL NOT NULL DEFAULT 0,
+          received_qty REAL NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'CANCELLED', 'REJECTED')),
+          reason TEXT NOT NULL DEFAULT '',
+          discrepancy_note TEXT NULL,
+          requested_by TEXT NOT NULL REFERENCES users(user_id),
+          approved_by TEXT NULL REFERENCES users(user_id),
+          approved_at TEXT NULL,
+          dispatched_at TEXT NULL,
+          received_at TEXT NULL,
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO stock_transfers_v2 SELECT transfer_id, transfer_number, origin_warehouse_id, destination_warehouse_id, item_type, item_id, requested_qty, dispatched_qty, received_qty, status, reason, discrepancy_note, requested_by, approved_by, approved_at, dispatched_at, received_at, created_at FROM stock_transfers;
+        DROP TABLE stock_transfers;
+        ALTER TABLE stock_transfers_v2 RENAME TO stock_transfers;
+
+        CREATE TABLE allocation_plans_v2 (
+          allocation_id TEXT PRIMARY KEY,
+          allocation_number TEXT NOT NULL UNIQUE,
+          dealer_order_id TEXT NOT NULL REFERENCES dealer_orders_demo(dealer_order_id),
+          warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+          model_id TEXT NOT NULL REFERENCES vehicle_models_demo(model_id),
+          requested_qty REAL NOT NULL CHECK (requested_qty > 0),
+          allocated_qty REAL NOT NULL CHECK (allocated_qty > 0),
+          is_partial INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'RESERVED', 'SHIPPED', 'REJECTED', 'CANCELLED')),
+          reservation_id TEXT NULL REFERENCES inventory_reservations(reservation_id),
+          created_by TEXT NOT NULL REFERENCES users(user_id),
+          approved_by TEXT NULL REFERENCES users(user_id),
+          approved_at TEXT NULL,
+          created_at TEXT NOT NULL,
+          data_status TEXT NOT NULL DEFAULT 'SYNTHETIC',
+          is_synthetic INTEGER NOT NULL DEFAULT 1
+        );
+        INSERT INTO allocation_plans_v2 SELECT allocation_id, allocation_number, dealer_order_id, warehouse_id, model_id, requested_qty, allocated_qty, is_partial, status, reservation_id, created_by, approved_by, approved_at, created_at, data_status, is_synthetic FROM allocation_plans;
+        DROP TABLE allocation_plans;
+        ALTER TABLE allocation_plans_v2 RENAME TO allocation_plans;
+
+        CREATE TABLE background_jobs_v2 (
+          job_id TEXT PRIMARY KEY,
+          job_type TEXT NOT NULL,
+          actor_id TEXT NOT NULL REFERENCES users(user_id),
+          request_ref TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'DEAD_LETTER')),
+          attempts INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 3,
+          progress_pct INTEGER NOT NULL DEFAULT 0,
+          progress_message TEXT NULL,
+          heartbeat_at TEXT NULL,
+          dead_lettered_at TEXT NULL,
+          payload_json TEXT NULL,
+          error_summary TEXT NULL,
+          result_json TEXT NULL,
+          created_at TEXT NOT NULL,
+          started_at TEXT NULL,
+          completed_at TEXT NULL
+        );
+        INSERT INTO background_jobs_v2 SELECT job_id, job_type, actor_id, request_ref, status, attempts, max_attempts, progress_pct, progress_message, heartbeat_at, dead_lettered_at, payload_json, error_summary, result_json, created_at, started_at, completed_at FROM background_jobs;
+        DROP TABLE background_jobs;
+        ALTER TABLE background_jobs_v2 RENAME TO background_jobs;
+
+        CREATE TABLE IF NOT EXISTS attachments (
+          attachment_id TEXT PRIMARY KEY,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes > 0),
+          checksum_sha256 TEXT NOT NULL,
+          storage_backend TEXT NOT NULL CHECK (storage_backend IN ('LOCAL_PRIVATE', 'SUPABASE_PRIVATE')),
+          storage_key TEXT NOT NULL,
+          uploaded_by TEXT NOT NULL REFERENCES users(user_id),
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS production_order_material_issues (
+          issue_record_id TEXT PRIMARY KEY,
+          production_order_id TEXT NOT NULL UNIQUE REFERENCES production_orders(production_order_id) ON DELETE CASCADE,
+          warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+          issued_by TEXT NOT NULL REFERENCES users(user_id),
+          issued_at TEXT NOT NULL,
+          movement_ids_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS dealer_stock_swaps (
+          swap_id TEXT PRIMARY KEY,
+          swap_number TEXT NOT NULL UNIQUE,
+          source_dealer_id TEXT NOT NULL REFERENCES dealers_demo(dealer_id),
+          target_dealer_id TEXT NOT NULL REFERENCES dealers_demo(dealer_id),
+          source_warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+          target_warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+          model_id TEXT NOT NULL REFERENCES vehicle_models_demo(model_id),
+          requested_qty REAL NOT NULL CHECK (requested_qty > 0),
+          status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PROPOSED', 'APPROVED', 'IN_TRANSIT', 'COMPLETED', 'REJECTED', 'CANCELLED')),
+          transfer_id TEXT NULL REFERENCES stock_transfers(transfer_id),
+          reason TEXT NOT NULL DEFAULT '',
+          proposed_by TEXT NOT NULL REFERENCES users(user_id),
+          approved_by TEXT NULL REFERENCES users(user_id),
+          created_at TEXT NOT NULL,
+          approved_at TEXT NULL,
+          completed_at TEXT NULL,
+          data_status TEXT NOT NULL DEFAULT 'SYNTHETIC',
+          is_synthetic INTEGER NOT NULL DEFAULT 1
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entity_type, entity_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_dealer_swaps_status ON dealer_stock_swaps(status, created_at);
+        INSERT INTO schema_migrations (version) VALUES (2);
+      `);
+      await db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        await db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    } finally {
+      await db.exec('PRAGMA foreign_keys = ON;');
+    }
+    return;
+  }
+
+  await db.exec(`
     -- =========================================================================
     -- D1: Identity, Roles, Permissions & Sessions
     -- =========================================================================
@@ -442,8 +636,9 @@ export function applyMigrations(db: DatabaseSync): void {
       region_id TEXT NOT NULL REFERENCES regions(region_id),
       forecast_run_id TEXT NULL REFERENCES forecast_runs(forecast_run_id),
       version INTEGER NOT NULL DEFAULT 1,
-      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'UNDER_REVIEW', 'APPROVED', 'RELEASED_TO_PRODUCTION', 'REJECTED', 'REVISED')),
+      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'UNDER_REVIEW', 'APPROVED', 'RELEASED_TO_PRODUCTION', 'REJECTED', 'REVISED', 'CANCELLED')),
       revision_reason TEXT NULL,
+      parent_plan_id TEXT NULL,
       created_by TEXT NOT NULL REFERENCES users(user_id),
       created_at TEXT NOT NULL,
       approved_by TEXT NULL REFERENCES users(user_id),
@@ -704,6 +899,8 @@ export function applyMigrations(db: DatabaseSync): void {
       status TEXT NOT NULL DEFAULT 'PLANNED' CHECK (status IN ('PLANNED', 'RELEASED', 'IN_PROGRESS', 'ON_HOLD', 'COMPLETED', 'CANCELLED')),
       override_reason TEXT NULL,
       override_approved_by TEXT NULL REFERENCES users(user_id),
+      materials_issued_at TEXT NULL,
+      materials_issued_warehouse_id TEXT NULL,
       created_by TEXT NOT NULL REFERENCES users(user_id),
       created_at TEXT NOT NULL,
       released_at TEXT NULL,
@@ -832,11 +1029,12 @@ export function applyMigrations(db: DatabaseSync): void {
       requested_qty REAL NOT NULL CHECK (requested_qty > 0),
       dispatched_qty REAL NOT NULL DEFAULT 0,
       received_qty REAL NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'CANCELLED')),
+      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'CANCELLED', 'REJECTED')),
       reason TEXT NOT NULL DEFAULT '',
       discrepancy_note TEXT NULL,
       requested_by TEXT NOT NULL REFERENCES users(user_id),
       approved_by TEXT NULL REFERENCES users(user_id),
+      approved_at TEXT NULL,
       dispatched_at TEXT NULL,
       received_at TEXT NULL,
       created_at TEXT NOT NULL
@@ -921,10 +1119,11 @@ export function applyMigrations(db: DatabaseSync): void {
       requested_qty REAL NOT NULL CHECK (requested_qty > 0),
       allocated_qty REAL NOT NULL CHECK (allocated_qty > 0),
       is_partial INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'APPROVED', 'RESERVED', 'SHIPPED', 'CANCELLED')),
+      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'RESERVED', 'SHIPPED', 'REJECTED', 'CANCELLED')),
       reservation_id TEXT NULL REFERENCES inventory_reservations(reservation_id),
       created_by TEXT NOT NULL REFERENCES users(user_id),
       approved_by TEXT NULL REFERENCES users(user_id),
+      approved_at TEXT NULL,
       created_at TEXT NOT NULL,
       data_status TEXT NOT NULL DEFAULT 'SYNTHETIC',
       is_synthetic INTEGER NOT NULL DEFAULT 1
@@ -1047,12 +1246,63 @@ export function applyMigrations(db: DatabaseSync): void {
       job_type TEXT NOT NULL,
       actor_id TEXT NOT NULL REFERENCES users(user_id),
       request_ref TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED')),
+      status TEXT NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'DEAD_LETTER')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      progress_pct INTEGER NOT NULL DEFAULT 0,
+      progress_message TEXT NULL,
+      heartbeat_at TEXT NULL,
+      dead_lettered_at TEXT NULL,
+      payload_json TEXT NULL,
       error_summary TEXT NULL,
       result_json TEXT NULL,
       created_at TEXT NOT NULL,
       started_at TEXT NULL,
       completed_at TEXT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS attachments (
+      attachment_id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes > 0),
+      checksum_sha256 TEXT NOT NULL,
+      storage_backend TEXT NOT NULL CHECK (storage_backend IN ('LOCAL_PRIVATE', 'SUPABASE_PRIVATE')),
+      storage_key TEXT NOT NULL,
+      uploaded_by TEXT NOT NULL REFERENCES users(user_id),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS production_order_material_issues (
+      issue_record_id TEXT PRIMARY KEY,
+      production_order_id TEXT NOT NULL UNIQUE REFERENCES production_orders(production_order_id) ON DELETE CASCADE,
+      warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+      issued_by TEXT NOT NULL REFERENCES users(user_id),
+      issued_at TEXT NOT NULL,
+      movement_ids_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS dealer_stock_swaps (
+      swap_id TEXT PRIMARY KEY,
+      swap_number TEXT NOT NULL UNIQUE,
+      source_dealer_id TEXT NOT NULL REFERENCES dealers_demo(dealer_id),
+      target_dealer_id TEXT NOT NULL REFERENCES dealers_demo(dealer_id),
+      source_warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+      target_warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+      model_id TEXT NOT NULL REFERENCES vehicle_models_demo(model_id),
+      requested_qty REAL NOT NULL CHECK (requested_qty > 0),
+      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PROPOSED', 'APPROVED', 'IN_TRANSIT', 'COMPLETED', 'REJECTED', 'CANCELLED')),
+      transfer_id TEXT NULL REFERENCES stock_transfers(transfer_id),
+      reason TEXT NOT NULL DEFAULT '',
+      proposed_by TEXT NOT NULL REFERENCES users(user_id),
+      approved_by TEXT NULL REFERENCES users(user_id),
+      created_at TEXT NOT NULL,
+      approved_at TEXT NULL,
+      completed_at TEXT NULL,
+      data_status TEXT NOT NULL DEFAULT 'SYNTHETIC',
+      is_synthetic INTEGER NOT NULL DEFAULT 1
     );
 
     CREATE TABLE IF NOT EXISTS idempotency_keys (
@@ -1088,6 +1338,8 @@ export function applyMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_logs(entity_type, entity_id, occurred_at);
     CREATE INDEX IF NOT EXISTS idx_workflow_corr ON workflow_events(correlation_id, occurred_at);
     CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(recipient_user_id, is_read, created_at);
+    CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entity_type, entity_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_dealer_swaps_status ON dealer_stock_swaps(status, created_at);
 
     INSERT INTO schema_migrations (version) VALUES (${SCHEMA_VERSION});
   `);

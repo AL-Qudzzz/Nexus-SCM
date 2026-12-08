@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../db/adapter.ts';
+export { isUniqueConstraintError } from '../db/adapter.ts';
 
 export class AppError extends Error {
   public readonly statusCode: number;
@@ -26,30 +27,32 @@ export function sha256(input: string | Buffer): string {
   return crypto.createHash('sha256').update(input).digest('hex');
 }
 
-export function nextDocNumber(db: DatabaseSync, table: string, col: string, prefix: string): string {
-  const row = db.prepare(`SELECT COUNT(*) as cnt FROM ${table}`).get() as { cnt: number };
-  const seq = String((row?.cnt ?? 0) + 1).padStart(4, '0');
+export async function nextDocNumber(db: DbClient, table: string, _col: string, prefix: string): Promise<string> {
+  const row = await db.get<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM ${table}`);
+  const seq = String(Number(row?.cnt ?? 0) + 1).padStart(4, '0');
   return `${prefix}-2026-${seq}`;
 }
 
-export function withIdempotency<T>(
-  db: DatabaseSync,
+export async function withIdempotency<T>(
+  db: DbClient,
   key: string | undefined,
   endpoint: string,
   actorId: string,
   payload: unknown,
-  fn: () => { statusCode: number; body: T }
-): { statusCode: number; body: T; replayed: boolean } {
+  fn: () => Promise<{ statusCode: number; body: T }>
+): Promise<{ statusCode: number; body: T; replayed: boolean }> {
   if (!key) {
-    const out = fn();
+    const out = await fn();
     return { ...out, replayed: false };
   }
   const payloadHash = sha256(JSON.stringify(payload ?? {}));
-  const existing = db
-    .prepare('SELECT endpoint, actor_id, payload_hash, status_code, response_json FROM idempotency_keys WHERE idempotency_key = ?')
-    .get(key) as
-    | { endpoint: string; actor_id: string; payload_hash: string; status_code: number; response_json: string }
-    | undefined;
+  const existing = await db.get<{
+    endpoint: string;
+    actor_id: string;
+    payload_hash: string;
+    status_code: number;
+    response_json: string;
+  }>('SELECT endpoint, actor_id, payload_hash, status_code, response_json FROM idempotency_keys WHERE idempotency_key = ?', key);
 
   if (existing) {
     if (existing.endpoint !== endpoint || existing.actor_id !== actorId || existing.payload_hash !== payloadHash) {
@@ -62,10 +65,17 @@ export function withIdempotency<T>(
     };
   }
 
-  const result = fn();
-  db.prepare(
-    'INSERT INTO idempotency_keys (idempotency_key, endpoint, actor_id, payload_hash, status_code, response_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(key, endpoint, actorId, payloadHash, result.statusCode, JSON.stringify(result.body), nowIso());
+  const result = await fn();
+  await db.run(
+    'INSERT INTO idempotency_keys (idempotency_key, endpoint, actor_id, payload_hash, status_code, response_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    key,
+    endpoint,
+    actorId,
+    payloadHash,
+    result.statusCode,
+    JSON.stringify(result.body),
+    nowIso()
+  );
 
   return { ...result, replayed: false };
 }
@@ -79,3 +89,4 @@ export function sanitizeCsvCell(val: unknown): string {
   }
   return safe;
 }
+

@@ -12,7 +12,7 @@ import {
   assertValidTrackingTransition,
   validatePodQuantities,
   calculateTransportCo2e,
-} from './rules';
+} from './rules.ts';
 
 // UT-DMD-01..07: Forecast calculations & WAPE/Bias
 test('UT-DMD-01: Seasonal Naive runs on 12+ comparable monthly observations', () => {

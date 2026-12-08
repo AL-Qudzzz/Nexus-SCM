@@ -1,6 +1,8 @@
 {
-  "name": "SCM Nexus — Toyota Integrated Supply Chain Management",
-  "description": "Conceptual integrated automotive supply chain prototype connecting Demand, Procurement, Production & MRP, Inventory, and Logistics with source provenance and auditability.",
+  "name": "Nexus-SCM",
+  "description": "Imported from GitHub",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

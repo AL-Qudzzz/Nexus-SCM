@@ -3,16 +3,22 @@ import {
   BarChart3,
   Bell,
   Boxes,
+  CheckCheck,
   CheckSquare,
+  ChevronRight,
   Database,
   Factory,
   FileSpreadsheet,
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Settings,
+  ShieldCheck,
   Truck,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -20,6 +26,8 @@ import { apiFetch } from '../../lib/api.ts';
 import { useAuth } from '../../lib/authContext.tsx';
 import { formatStatusLabel } from '../../lib/format.ts';
 import { Link, useRouter } from '../../lib/router.tsx';
+import { Modal } from '../ui/Primitives.tsx';
+import { AccountSecurityPanel } from '../ui/EntityExtensions.tsx';
 
 interface NavGroup {
   label: string;
@@ -59,10 +67,85 @@ const INTERNAL_NAV: NavGroup[] = [
   },
 ];
 
+const SEGMENT_LABELS: Record<string, string> = {
+  app: 'Workspace',
+  overview: 'Overview',
+  approvals: 'Approvals',
+  reports: 'Reports',
+  profile: 'Profile & Security',
+  demand: 'Demand',
+  sales: 'Sales Disclosures',
+  'regional-analysis': 'Regional Analysis',
+  forecasts: 'Forecasts',
+  plans: 'Plans',
+  'dealer-orders': 'Dealer Orders',
+  procurement: 'Procurement',
+  suppliers: 'Suppliers',
+  assessments: 'Assessments',
+  'corrective-actions': 'Corrective Actions',
+  'purchase-requests': 'Purchase Requests',
+  'purchase-orders': 'Purchase Orders',
+  confirmations: 'Confirmations',
+  receipts: 'Receipts',
+  production: 'Production',
+  factories: 'Factories',
+  'capacity-scenarios': 'Capacity Scenarios',
+  bom: 'Bills of Material',
+  'mrp-runs': 'MRP Runs',
+  shortages: 'Shortages',
+  orders: 'Build Orders',
+  inventory: 'Inventory',
+  warehouses: 'Warehouses',
+  balances: 'Balances',
+  ledger: 'Ledger',
+  'goods-receipts': 'Goods Receipts',
+  'goods-issues': 'Goods Issues',
+  transfers: 'Transfers',
+  'stock-policies': 'Stock Policies',
+  alerts: 'Alerts',
+  'dealer-stock-swap': 'Dealer Stock Swap',
+  logistics: 'Logistics',
+  allocations: 'Allocations',
+  shipments: 'Shipments',
+  'route-scenarios': 'Route Scenarios',
+  tracking: 'Tracking',
+  pod: 'Proof of Delivery',
+  data: 'Data Governance',
+  sources: 'Sources',
+  imports: 'Imports',
+  quality: 'Data Quality',
+  lineage: 'Lineage',
+  parameters: 'Parameters',
+  admin: 'Administration',
+  users: 'Users',
+  roles: 'Roles',
+  'master-data': 'Master Data',
+  'workflow-settings': 'Workflow Policies',
+  'audit-logs': 'Audit Logs',
+  'system-settings': 'System Settings',
+  traceability: 'Traceability',
+  'industry-benchmark': 'Industry Benchmarks',
+};
+
+function buildBreadcrumbs(pathname: string) {
+  const parts = pathname.split('/').filter(Boolean);
+  if (parts.length === 0) return [];
+  const crumbs: { label: string; to: string }[] = [];
+  let acc = '';
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    acc += `/${seg}`;
+    const label = SEGMENT_LABELS[seg] || (seg.includes('-') ? seg.toUpperCase() : formatStatusLabel(seg));
+    crumbs.push({ label, to: acc === '/app' ? '/app/overview' : acc });
+  }
+  return crumbs;
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, logout, hasPermission } = useAuth();
   const { pathname, navigate } = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchQ, setSearchQ] = useState('');
   const [searchResults, setSearchResults] = useState<
     { entityType: string; id: string; code: string; title: string; route: string; status: string }[]
@@ -71,6 +154,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { notification_id: string; title: string; message: string; target_route: string; is_read: number; created_at: string }[]
   >([]);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
 
   const loadNotifications = () => {
     apiFetch<typeof notifs>('/notifications').then(setNotifs).catch(() => {});
@@ -95,7 +179,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [searchQ]);
 
   const canSeeRoute = (to: string) => {
-    if (to === '/app/overview') return true;
+    if (to === '/app/overview' || to === '/app/profile') return true;
     if (to === '/app/approvals') return hasPermission('approvals.read');
     if (to === '/app/reports') return hasPermission('reports.read');
     if (to.startsWith('/app/demand')) return hasPermission('demand.read');
@@ -109,6 +193,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const unreadCount = notifs.filter((n) => n.is_read === 0).length;
+  const breadcrumbs = buildBreadcrumbs(pathname);
 
   const markRead = async (id: string, targetRoute: string) => {
     try {
@@ -121,19 +206,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     navigate(targetRoute);
   };
 
-  const renderSidebarContent = () => (
+  const markAllRead = async () => {
+    try {
+      await apiFetch('/notifications/read-all', { method: 'POST' });
+      loadNotifications();
+    } catch {
+      // ignore
+    }
+  };
+
+  const renderSidebarContent = (compact = false) => (
     <div className="flex flex-col h-full bg-white border-r border-[#E2E8F0]">
-      <div className="h-16 px-5 border-b border-[#EEF2F6] flex items-center justify-between">
+      <div className={`h-16 border-b border-[#EEF2F6] flex items-center ${compact ? 'justify-center px-2' : 'justify-between px-5'}`}>
         <Link to="/app/overview" className="flex items-center gap-2.5" onClick={() => setSidebarOpen(false)}>
-          <div className="w-8 h-8 rounded-lg bg-[#3979C9] text-white flex items-center justify-center font-bold text-sm font-display">
+          <div className="w-8 h-8 rounded-lg bg-[#3979C9] text-white flex items-center justify-center font-bold text-sm font-display shrink-0">
             sn
           </div>
-          <div className="min-w-0">
-            <div className="font-display font-bold text-[15px] tracking-[-0.02em] text-[#0F172A] leading-none">
-              scmnexus.
+          {!compact && (
+            <div className="min-w-0">
+              <div className="font-display font-bold text-[15px] tracking-[-0.02em] text-[#0F172A] leading-none">
+                scmnexus.
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5 truncate">Supply Chain Portal</div>
             </div>
-            <div className="text-[11px] text-[#64748B] mt-0.5 truncate">Supply Chain Portal</div>
-          </div>
+          )}
         </Link>
         <button type="button" className="lg:hidden p-1 text-[#475569]" onClick={() => setSidebarOpen(false)} aria-label="Close navigation">
           <X className="w-5 h-5" />
@@ -146,9 +242,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           if (!visibleItems.length) return null;
           return (
             <div key={group.label}>
-              <div className="px-2.5 mb-1.5 text-xs font-medium text-[#64748B]">
-                {group.label}
-              </div>
+              {!compact && (
+                <div className="px-2.5 mb-1.5 text-xs font-medium text-[#64748B]">
+                  {group.label}
+                </div>
+              )}
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
                   const Icon = item.icon;
@@ -157,15 +255,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <Link
                       key={item.to}
                       to={item.to}
+                      title={item.label}
                       onClick={() => setSidebarOpen(false)}
-                      className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition-colors ${
+                      className={`flex items-center ${compact ? 'justify-center px-2' : 'gap-2.5 px-2.5'} py-2 rounded-lg text-[13px] transition-colors ${
                         active
                           ? 'bg-[#EDF2FA] text-[#1E4D8C] font-semibold'
                           : 'text-[#475569] font-medium hover:bg-[#F8FAFC] hover:text-[#0F172A]'
                       }`}
                     >
                       <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#3979C9]' : 'text-[#64748B]'}`} />
-                      <span className="truncate">{item.label}</span>
+                      {!compact && <span className="truncate">{item.label}</span>}
                     </Link>
                   );
                 })}
@@ -176,29 +275,51 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </nav>
 
       <div className="p-3.5 border-t border-[#EEF2F6] bg-[#F8FAFC]">
-        <div className="text-xs font-semibold text-[#0F172A] truncate">{user?.displayName}</div>
-        <div className="text-[11px] text-[#64748B] mt-0.5 truncate">{user?.roleName || user?.roleCode}</div>
-        <button
-          type="button"
-          onClick={async () => {
-            await logout();
-            navigate('/login');
-          }}
-          className="mt-3 w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F1F5F9] cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" /> Sign out
-        </button>
+        {!compact && (
+          <>
+            <Link to="/app/profile" className="block text-xs font-semibold text-[#0F172A] truncate hover:text-[#3979C9]">
+              {user?.displayName}
+            </Link>
+            <div className="text-[11px] text-[#64748B] mt-0.5 truncate">{user?.roleName || user?.roleCode}</div>
+          </>
+        )}
+        <div className={`${compact ? 'flex flex-col gap-1.5' : 'mt-3 flex items-center gap-2'}`}>
+          <button
+            type="button"
+            title="Account & Security"
+            onClick={() => {
+              setSidebarOpen(false);
+              setAccountOpen(true);
+            }}
+            className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E4D8C] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#EDF2FA] cursor-pointer"
+          >
+            <UserCog className="w-3.5 h-3.5" /> {!compact && 'Account'}
+          </button>
+          <button
+            type="button"
+            title="Sign out"
+            onClick={async () => {
+              await logout();
+              navigate('/login');
+            }}
+            className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F1F5F9] cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" /> {!compact && 'Sign out'}
+          </button>
+        </div>
       </div>
     </div>
   );
 
   return (
     <div className="min-h-screen bg-[#F4F7FC] flex">
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{renderSidebarContent()}</aside>
+      <aside className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${sidebarCollapsed ? 'w-20' : 'w-64'}`}>
+        {renderSidebarContent(sidebarCollapsed)}
+      </aside>
 
       {sidebarOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-64 h-full">{renderSidebarContent()}</div>
+          <div className="w-64 h-full">{renderSidebarContent(false)}</div>
           <div className="flex-1 bg-[#0F172A]/40" onClick={() => setSidebarOpen(false)} />
         </div>
       )}
@@ -213,6 +334,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               aria-label="Open navigation"
             >
               <Menu className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="hidden lg:inline-flex p-1.5 text-[#475569] hover:text-[#0F172A] border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] cursor-pointer"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
             </button>
 
             <div className="relative flex-1">
@@ -249,8 +380,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
-            <span className="hidden md:inline-block text-xs text-[#64748B]">{user?.email}</span>
+          <div className="flex items-center gap-3 shrink-0">
+            <Link to="/app/profile" className="hidden md:inline-block text-xs text-[#475569] hover:text-[#1E4D8C] font-medium">
+              {user?.email}
+            </Link>
 
             <div className="relative">
               <button
@@ -269,9 +402,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
               {notifOpen && (
                 <div className="absolute right-0 mt-2 w-80 bg-white border border-[#E2E8F0] rounded-xl shadow-lg z-40">
-                  <div className="px-4 py-2.5 border-b border-[#EEF2F6] flex items-center justify-between">
+                  <div className="px-4 py-2.5 border-b border-[#EEF2F6] flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#0F172A]">Notifications ({unreadCount} unread)</span>
-                    <button type="button" onClick={() => setNotifOpen(false)} className="text-xs text-[#64748B] hover:text-[#0F172A]">Close</button>
+                    <div className="flex items-center gap-2">
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={markAllRead}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3979C9] hover:underline cursor-pointer"
+                        >
+                          <CheckCheck className="w-3 h-3" /> Mark all read
+                        </button>
+                      )}
+                      <button type="button" onClick={() => setNotifOpen(false)} className="text-xs text-[#64748B] hover:text-[#0F172A] cursor-pointer">
+                        Close
+                      </button>
+                    </div>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-[#EEF2F6]">
                     {notifs.length === 0 ? (
@@ -296,8 +442,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
+        <div className="bg-[#F8FAFC] border-b border-[#E2E8F0] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-[#64748B] flex-wrap">
+            {breadcrumbs.map((crumb, idx) => (
+              <React.Fragment key={`${crumb.to}-${idx}`}>
+                {idx > 0 && <ChevronRight className="w-3 h-3 text-[#CBD5E1] shrink-0" />}
+                {idx === breadcrumbs.length - 1 ? (
+                  <span className="font-semibold text-[#0F172A]">{crumb.label}</span>
+                ) : (
+                  <Link to={crumb.to} className="hover:text-[#1E4D8C]">
+                    {crumb.label}
+                  </Link>
+                )}
+              </React.Fragment>
+            ))}
+          </nav>
+          <div className="flex items-center gap-1.5 text-[#475569]">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#3979C9] shrink-0" />
+            <span>
+              Conceptual prototype · Public Toyota disclosures, industry benchmarks, and synthetic workflows remain strictly separated.
+            </span>
+          </div>
+        </div>
+
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
+
+      <Modal open={accountOpen} title="Account, Security & Active Sessions" onClose={() => setAccountOpen(false)}>
+        <AccountSecurityPanel />
+      </Modal>
     </div>
   );
 }
