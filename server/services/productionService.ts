@@ -25,8 +25,11 @@ export async function listProductionWorkspace(db: DbClient, actor?: AuthUser) {
     `SELECT c.*, f.factory_code, f.factory_name, m.model_code, m.model_name
      FROM factory_capacity_scenarios c
      JOIN factories f ON f.factory_id = c.factory_id
+     JOIN regions r ON r.region_id = f.region_id
      JOIN vehicle_models_demo m ON m.model_id = c.model_id
-     ORDER BY c.period_code DESC, c.scenario_code ASC`
+     ${regWhere}
+     ORDER BY c.period_code DESC, c.scenario_code ASC`,
+    ...regArgs
   );
 
   const boms = await db.all<Record<string, unknown> & { bom_id: string }>(
@@ -42,14 +45,17 @@ export async function listProductionWorkspace(db: DbClient, actor?: AuthUser) {
      JOIN parts_demo p ON p.part_id = bi.part_id`
   );
 
-  const plans = await db.all<Record<string, unknown> & { production_plan_id: string }>(
+  const plans = await db.all<Record<string, unknown> & { production_plan_id: string; factory_id: string }>(
     `SELECT pp.*, dp.plan_number as demand_plan_number, dp.status as demand_plan_status,
             f.factory_code, f.factory_name, cs.scenario_code, cs.capacity_units
      FROM production_plans pp
      JOIN demand_plans dp ON dp.demand_plan_id = pp.demand_plan_id
      JOIN factories f ON f.factory_id = pp.factory_id
+     JOIN regions r ON r.region_id = f.region_id
      JOIN factory_capacity_scenarios cs ON cs.scenario_id = pp.capacity_scenario_id
-     ORDER BY pp.created_at DESC`
+     ${regWhere}
+     ORDER BY pp.created_at DESC`,
+    ...regArgs
   );
 
   const planLines = await db.all<Record<string, unknown> & { production_plan_id: string }>(
@@ -62,8 +68,12 @@ export async function listProductionWorkspace(db: DbClient, actor?: AuthUser) {
     `SELECT mr.*, pp.plan_number as production_plan_number, u.display_name as run_by_name
      FROM mrp_runs mr
      JOIN production_plans pp ON pp.production_plan_id = mr.production_plan_id
+     JOIN factories f ON f.factory_id = pp.factory_id
+     JOIN regions r ON r.region_id = f.region_id
      LEFT JOIN users u ON u.user_id = mr.run_by
-     ORDER BY mr.run_at DESC`
+     ${regWhere}
+     ORDER BY mr.run_at DESC`,
+    ...regArgs
   );
 
   const orders = await db.all(
@@ -72,16 +82,23 @@ export async function listProductionWorkspace(db: DbClient, actor?: AuthUser) {
      JOIN production_plans pp ON pp.production_plan_id = po.production_plan_id
      JOIN vehicle_models_demo m ON m.model_id = po.model_id
      JOIN factories f ON f.factory_id = po.factory_id
-     ORDER BY po.created_at DESC`
+     JOIN regions r ON r.region_id = f.region_id
+     ${regWhere}
+     ORDER BY po.created_at DESC`,
+    ...regArgs
   );
 
   const fgRefs = await db.all(
     `SELECT fg.*, po.order_number as production_order_number, m.model_code, m.model_name, w.warehouse_code
      FROM fg_receipt_references fg
      JOIN production_orders po ON po.production_order_id = fg.production_order_id
+     JOIN factories f ON f.factory_id = po.factory_id
+     JOIN regions r ON r.region_id = f.region_id
      JOIN vehicle_models_demo m ON m.model_id = fg.model_id
      JOIN warehouses_demo w ON w.warehouse_id = fg.target_warehouse_id
-     ORDER BY fg.created_at DESC`
+     ${regWhere}
+     ORDER BY fg.created_at DESC`,
+    ...regArgs
   );
 
   return {
@@ -405,9 +422,7 @@ export async function activateBomRevision(db: DbClient, bomId: string, actor: Au
 
 export async function getProductionPlanById(db: DbClient, productionPlanId: string, actor?: AuthUser) {
   const ws = await listProductionWorkspace(db);
-  const plan = ws.plans.find((p) => p.production_plan_id === productionPlanId) as
-    | (Record<string, unknown> & { production_plan_id: string; factory_id: string })
-    | undefined;
+  const plan = ws.plans.find((p) => p.production_plan_id === productionPlanId);
   if (!plan) throw new AppError(404, 'NOT_FOUND', 'Production plan not found.');
   if (actor) await assertFactoryScope(db, actor, plan.factory_id);
   const mrpRuns = await db.all('SELECT * FROM mrp_runs WHERE production_plan_id = ? ORDER BY run_at DESC', productionPlanId);
@@ -728,10 +743,12 @@ export async function runMrpJob(
           for (const item of items) {
             const qty = Number(l.planned_qty) * Number(item.qty_per_unit) * (1 + Number(item.scrap_factor));
             const prev = partDemandMap.get(item.part_id);
+            const lineNeedBy = `${l.month_code}-10`;
+            const earliestNeedBy = prev && prev.needByDate < lineNeedBy ? prev.needByDate : lineNeedBy;
             partDemandMap.set(item.part_id, {
-              bomId: bom.bom_id,
+              bomId: prev ? prev.bomId : bom.bom_id,
               grossQty: (prev?.grossQty ?? 0) + qty,
-              needByDate: `${l.month_code}-10`,
+              needByDate: earliestNeedBy,
             });
           }
         }
@@ -1019,13 +1036,14 @@ export async function executeProductionOrderAction(
       const sourceWh = params.warehouseId || 'WH-001';
       await assertWarehouseScope(db, params.actor, sourceWh, 'component issue warehouse');
 
-      const items = await db.all<{ part_id: string; qty_per_unit: number }>(
-        'SELECT part_id, qty_per_unit FROM bom_items WHERE bom_id = ?',
+      const items = await db.all<{ part_id: string; qty_per_unit: number; scrap_factor: number }>(
+        'SELECT part_id, qty_per_unit, scrap_factor FROM bom_items WHERE bom_id = ?',
         order.bom_id
       );
       const movementIds: string[] = [];
       for (const item of items) {
-        const issueQty = Number((Number(order.planned_qty) * Number(item.qty_per_unit)).toFixed(4));
+        const scrapMultiplier = 1 + Number(item.scrap_factor ?? 0);
+        const issueQty = Number((Number(order.planned_qty) * Number(item.qty_per_unit) * scrapMultiplier).toFixed(4));
         const gi = (await postGoodsIssue(db, {
           purpose: 'PRODUCTION_CONSUMPTION',
           sourceId: order.production_order_id,
@@ -1085,8 +1103,19 @@ export async function executeProductionOrderAction(
       if (!['RELEASED', 'IN_PROGRESS'].includes(order.status)) {
         throw new AppError(409, 'INVALID_STATE', 'Order must be RELEASED or IN_PROGRESS to record progress.');
       }
-      const qty = params.producedQty ?? 0;
-      await db.run("UPDATE production_orders SET status = 'IN_PROGRESS' WHERE production_order_id = ?", order.production_order_id);
+      const qty = Number(params.producedQty ?? 0);
+      if (!Number.isFinite(qty) || qty < 0) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Progress produced quantity must be non-negative.');
+      }
+      const nextCompleted = Number(order.completed_qty) + qty;
+      if (nextCompleted > Number(order.planned_qty)) {
+        throw new AppError(409, 'OVER_COMPLETION', 'Progress quantity would exceed planned production order quantity.');
+      }
+      await db.run(
+        "UPDATE production_orders SET status = 'IN_PROGRESS', completed_qty = ? WHERE production_order_id = ?",
+        nextCompleted,
+        order.production_order_id
+      );
       await db.run(
         'INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         newId('PEVT'),
@@ -1101,17 +1130,38 @@ export async function executeProductionOrderAction(
       if (!['RELEASED', 'IN_PROGRESS'].includes(order.status)) {
         throw new AppError(409, 'INVALID_STATE', 'Order must be RELEASED or IN_PROGRESS to complete.');
       }
-      const qtyToComplete = params.producedQty ?? Number(order.planned_qty) - Number(order.completed_qty);
-      if (qtyToComplete <= 0) {
-        throw new AppError(400, 'VALIDATION_ERROR', 'Completion quantity must be positive.');
+      const stagedRow = await db.get<{ total_staged: number }>(
+        'SELECT COALESCE(SUM(completed_qty), 0) as total_staged FROM fg_receipt_references WHERE production_order_id = ?',
+        order.production_order_id
+      );
+      const existingStagedQty = Number(stagedRow?.total_staged ?? 0);
+      const plannedQty = Number(order.planned_qty);
+      const currentCompleted = Number(order.completed_qty);
+
+      let nextCompleted: number;
+      let stageQty: number;
+      if (params.producedQty === undefined) {
+        nextCompleted = plannedQty;
+        stageQty = plannedQty - existingStagedQty;
+      } else {
+        const qtyInput = Number(params.producedQty);
+        if (!Number.isFinite(qtyInput) || qtyInput <= 0) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Completion quantity must be positive.');
+        }
+        nextCompleted = currentCompleted + qtyInput;
+        if (nextCompleted > plannedQty) {
+          throw new AppError(409, 'OVER_COMPLETION', 'Completed quantity cannot exceed planned quantity.');
+        }
+        // When finishing the final batch of the order, stage any earlier PROGRESS units not yet staged for FG GRN.
+        stageQty = nextCompleted >= plannedQty ? plannedQty - existingStagedQty : qtyInput;
       }
-      const nextCompleted = Number(order.completed_qty) + qtyToComplete;
-      if (nextCompleted > Number(order.planned_qty)) {
-        throw new AppError(409, 'OVER_COMPLETION', 'Completed quantity cannot exceed planned quantity.');
+
+      if (stageQty <= 0 || existingStagedQty + stageQty > plannedQty) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Completion quantity must be positive and within remaining unstaged planned quantity.');
       }
       const targetFgWh = params.targetFgWarehouseId || 'WH-002';
       await assertWarehouseScope(db, params.actor, targetFgWh, 'target FG warehouse');
-      const nextStatus = nextCompleted >= Number(order.planned_qty) ? 'COMPLETED' : 'IN_PROGRESS';
+      const nextStatus = nextCompleted >= plannedQty ? 'COMPLETED' : 'IN_PROGRESS';
 
       await db.run(
         'UPDATE production_orders SET completed_qty = ?, status = ?, completed_at = ? WHERE production_order_id = ?',
@@ -1125,7 +1175,7 @@ export async function executeProductionOrderAction(
         "INSERT INTO production_progress_events (event_id, production_order_id, stage, produced_qty, note, actor_id, occurred_at) VALUES (?, ?, 'PRODUCTION_COMPLETED', ?, ?, ?, ?)",
         newId('PEVT'),
         order.production_order_id,
-        qtyToComplete,
+        stageQty,
         params.note || 'Completed units staged for Warehouse FG GRN',
         params.actor.userId,
         now
@@ -1141,14 +1191,14 @@ export async function executeProductionOrderAction(
         order.production_order_id,
         order.model_id,
         targetFgWh,
-        qtyToComplete,
+        stageQty,
         params.actor.userId,
         now
       );
 
       await notifyRole(db, 'WAREHOUSE_STAFF', {
         title: `Finished Goods Ready for GRN: ${refNum}`,
-        message: `${qtyToComplete} finished vehicles from ${order.order_number} await Warehouse FG GRN posting.`,
+        message: `${stageQty} finished vehicles from ${order.order_number} await Warehouse FG GRN posting.`,
         targetRoute: '/app/inventory/goods-receipts',
         entityType: 'FG_RECEIPT_REFERENCE',
         entityId: refId,
@@ -1224,7 +1274,9 @@ export async function executeProductionOrderAction(
  * P1 FR-PRD-10: Production Plan Attainment Analytics & Execution Comparison
  * Keeps synthetic factory execution strictly separated from Toyota REAL_PUBLIC monthly production actuals.
  */
-export async function getProductionAttainment(db: DbClient) {
+export async function getProductionAttainment(db: DbClient, actor?: AuthUser) {
+  const scopeFilter = actor && !isGlobalScope(actor) ? 'AND upper(r.region_code) = upper(?)' : '';
+  const scopeArgs = actor && !isGlobalScope(actor) ? [actor.regionScope!] : [];
   const byFactoryAndModel = await db.all<{
     factory_code: string;
     factory_name: string;
@@ -1244,20 +1296,36 @@ export async function getProductionAttainment(db: DbClient) {
             SUM(CASE WHEN po.override_reason IS NOT NULL THEN 1 ELSE 0 END) as override_releases
      FROM production_orders po
      JOIN factories f ON f.factory_id = po.factory_id
+     JOIN regions r ON r.region_id = f.region_id
      JOIN vehicle_models_demo m ON m.model_id = po.model_id
-     WHERE po.status != 'CANCELLED'
+     WHERE po.status != 'CANCELLED' ${scopeFilter}
      GROUP BY f.factory_id, f.factory_code, f.factory_name, m.model_id, m.model_code, m.model_name
-     ORDER BY f.factory_code ASC, m.model_code ASC`
+     ORDER BY f.factory_code ASC, m.model_code ASC`,
+    ...scopeArgs
   );
 
   const totalPlanned = byFactoryAndModel.reduce((s, r) => s + Number(r.total_planned_qty), 0);
   const totalCompleted = byFactoryAndModel.reduce((s, r) => s + Number(r.total_completed_qty), 0);
 
   const publicProductionActuals = await db.all(
-    `SELECT period_code, region_code, value, yoy_rate, source_document_code
+    `SELECT period_code, region_code, value, yoy_rate, source_document_code, data_status
      FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'PRODUCTION' AND period_grain = 'MONTHLY' AND region_code = 'GLOBAL'
+     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'PRODUCTION' AND period_grain = 'MONTHLY' AND region_code = 'GLOBAL' AND scope_label = region_code
      ORDER BY period_code DESC
+     LIMIT 12`
+  );
+
+  const operationalProductionSeries = await db.all(
+    `SELECT p.period_code, p.region_code, p.value, p.yoy_rate, p.source_document_code, p.data_status
+     FROM public_supply_facts p
+     WHERE p.data_status = 'SYNTHETIC' AND p.measure_group = 'PRODUCTION' AND p.period_grain = 'MONTHLY' AND p.region_code = 'GLOBAL' AND p.scope_label = p.region_code
+       AND (p.source_document_code = 'USER-INPUT' OR NOT EXISTS (
+         SELECT 1 FROM public_supply_facts u
+         WHERE u.measure_group = p.measure_group AND u.scope_label = p.scope_label AND u.region_code = p.region_code
+           AND u.period_code = p.period_code AND u.period_grain = p.period_grain AND u.period_type = p.period_type
+           AND u.source_document_code = 'USER-INPUT'
+       ))
+     ORDER BY p.period_code DESC
      LIMIT 12`
   );
 
@@ -1284,6 +1352,11 @@ export async function getProductionAttainment(db: DbClient) {
       dataStatus: 'REAL_PUBLIC',
       note: 'Toyota Motor Corporation monthly global production actuals (separate statistical domain; never summed with synthetic MES orders).',
       series: [...publicProductionActuals].reverse(),
+    },
+    operationalProductionContext: {
+      dataStatus: 'SYNTHETIC',
+      note: 'Operational/demo monthly global production series (manual CRUD entries override generated baseline).',
+      series: [...operationalProductionSeries].reverse(),
     },
   };
 }

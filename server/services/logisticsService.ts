@@ -597,14 +597,23 @@ export async function listShipments(db: DbClient, actor?: AuthUser) {
     ...args
   );
 
+  const massParam = await db.get<{ numeric_value: number | null }>(
+    "SELECT numeric_value FROM parameter_catalog WHERE parameter_code = 'TOM16_VEHICLE_MASS' AND is_active = 1 ORDER BY version DESC LIMIT 1"
+  );
+  const vehicleMassTons =
+    massParam?.numeric_value !== null && massParam?.numeric_value !== undefined && Number(massParam.numeric_value) > 0
+      ? Number(massParam.numeric_value)
+      : 1.85;
+
   return rows.map((r) => {
     const co2 = calculateTransportCo2e({
       distanceKm: r.distance_km !== null ? Number(r.distance_km) : null,
-      loadTons: Number(r.planned_qty) * 1.85,
+      loadTons: Number(r.planned_qty) * vehicleMassTons,
       emissionFactorKgPerTkm: r.emission_factor_kg_per_tkm !== null ? Number(r.emission_factor_kg_per_tkm) : null,
     });
     return {
       ...r,
+      vehicle_mass_tons: vehicleMassTons,
       co2e_kg: co2.co2eKg,
       co2e_label: co2.label,
     };
@@ -1024,6 +1033,7 @@ export async function recordProofOfDelivery(
           shipment_id: string;
           shipment_number: string;
           allocation_id: string;
+          origin_warehouse_id: string;
           dealer_id: string;
           model_id: string;
           dispatched_qty: number;
@@ -1032,6 +1042,8 @@ export async function recordProofOfDelivery(
           status: string;
         }>('SELECT * FROM shipments_demo WHERE shipment_id = ?', params.shipmentId);
         if (!shp) throw new AppError(404, 'NOT_FOUND', 'Shipment not found.');
+        await assertWarehouseScope(db, params.actor, shp.origin_warehouse_id, 'shipment origin warehouse');
+        await assertDealerScope(db, params.actor, shp.dealer_id);
         if (!['DISPATCHED', 'IN_TRANSIT', 'PARTIALLY_DELIVERED', 'EXCEPTION'].includes(shp.status)) {
           throw new AppError(409, 'INVALID_STATE', `POD cannot be recorded in status ${shp.status}.`);
         }
@@ -1136,12 +1148,16 @@ export async function recordProofOfDelivery(
             let nextBal = params.acceptedQty;
             if (existingBal) {
               nextBal = Number(existingBal.on_hand) + params.acceptedQty;
-              await db.run(
-                'UPDATE inventory_balances SET on_hand = ?, version = version + 1, updated_at = ? WHERE balance_id = ?',
+              const upd = await db.run(
+                'UPDATE inventory_balances SET on_hand = ?, version = version + 1, updated_at = ? WHERE balance_id = ? AND version = ?',
                 nextBal,
                 now,
-                existingBal.balance_id
+                existingBal.balance_id,
+                existingBal.version
               );
+              if (upd.changes === 0) {
+                throw new AppError(409, 'CONCURRENCY_CONFLICT', 'Dealer inventory balance changed concurrently; retry POD.');
+              }
             } else {
               const mod = (await db.get<{ model_code: string; model_name: string }>(
                 'SELECT model_code, model_name FROM vehicle_models_demo WHERE model_id = ?',

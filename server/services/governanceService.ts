@@ -9,31 +9,30 @@ import { recordAuditLog } from './workflowService.ts';
 import { enqueueBackgroundJob } from './workerService.ts';
 import { hashPassword } from '../db/seed.ts';
 import { withTransaction } from '../db/connection.ts';
-import { extractWorkbookRows } from './toyotaWorkbookParser.ts';
+import { extractWorkbookNotes, extractWorkbookRows } from './toyotaWorkbookParser.ts';
+import { extractOicaWorkbookRows } from './oicaWorkbookParser.ts';
 import { getAllowedApprovalEntityTypes, isGlobalScope } from './scopePolicy.ts';
 
 export async function getPublicHomeSummary(db: DbClient) {
   const latestGlobalSales = await db.get(
-    `SELECT period_code, value, yoy_rate, source_document_code
+    `SELECT period_code, value, yoy_rate, source_document_code, data_status
      FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'SALES' AND region_code = 'GLOBAL' AND period_grain = 'MONTHLY'
-     ORDER BY period_code DESC LIMIT 1`
+     WHERE data_status IN ('REAL_PUBLIC', 'SYNTHETIC') AND measure_group = 'SALES' AND region_code = 'GLOBAL' AND scope_label = region_code AND period_grain = 'MONTHLY'
+     ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, period_code DESC LIMIT 1`
   );
   const latestGlobalProd = await db.get(
-    `SELECT period_code, value, yoy_rate, source_document_code
+    `SELECT period_code, value, yoy_rate, source_document_code, data_status
      FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'PRODUCTION' AND region_code = 'GLOBAL' AND period_grain = 'MONTHLY'
-     ORDER BY period_code DESC LIMIT 1`
+     WHERE data_status IN ('REAL_PUBLIC', 'SYNTHETIC') AND measure_group = 'PRODUCTION' AND region_code = 'GLOBAL' AND scope_label = region_code AND period_grain = 'MONTHLY'
+     ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, period_code DESC LIMIT 1`
   );
   const latestExports = await db.get(
-    `SELECT period_code, value, yoy_rate, source_document_code
+    `SELECT period_code, value, yoy_rate, source_document_code, data_status
      FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'EXPORTS' AND region_code = 'GLOBAL' AND period_grain = 'MONTHLY'
-     ORDER BY period_code DESC LIMIT 1`
+     WHERE data_status IN ('REAL_PUBLIC', 'SYNTHETIC') AND measure_group = 'EXPORTS' AND region_code IN ('JAPAN', 'GLOBAL') AND scope_label = region_code AND period_grain = 'MONTHLY'
+     ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, CASE WHEN region_code = 'JAPAN' THEN 0 ELSE 1 END, period_code DESC LIMIT 1`
   );
-  const supplierAgg = await db.get(
-    "SELECT fiscal_year, supplier_count, category FROM public_supplier_aggregates WHERE fiscal_year = 'FY2025' LIMIT 1"
-  );
+
   const sourceDocuments = await db.all(
     'SELECT source_document_id, document_code, title, source_type, publication_period, data_status, notes FROM source_documents ORDER BY document_code ASC'
   );
@@ -42,21 +41,137 @@ export async function getPublicHomeSummary(db: DbClient) {
     latestGlobalSales,
     latestGlobalProd,
     latestExports,
-    supplierAgg,
     sourceDocuments,
+  };
+}
+
+export async function computeLiveOperationalSummary(db: DbClient, user?: AuthUser) {
+  const scoped = Boolean(user && !isGlobalScope(user));
+  const scopeArgs = scoped ? [user!.regionScope!] : [];
+
+  const [prodAgg, fgGrnAgg, dealerAgg, podAgg, poAgg, invAgg, manualFactAgg, manualBenchAgg] = await Promise.all([
+    scoped
+      ? db.get<{ planned: number; completed: number }>(
+          `SELECT COALESCE(SUM(po.planned_qty), 0) as planned, COALESCE(SUM(po.completed_qty), 0) as completed
+           FROM production_orders po
+           JOIN factories f ON f.factory_id = po.factory_id
+           JOIN regions r ON r.region_id = f.region_id
+           WHERE po.status != 'CANCELLED' AND upper(r.region_code) = upper(?)`,
+          ...scopeArgs
+        )
+      : db.get<{ planned: number; completed: number }>(
+          "SELECT COALESCE(SUM(planned_qty), 0) as planned, COALESCE(SUM(completed_qty), 0) as completed FROM production_orders WHERE status != 'CANCELLED'"
+        ),
+    scoped
+      ? db.get<{ qty: number }>(
+          `SELECT COALESCE(SUM(gr.received_qty), 0) as qty
+           FROM goods_receipts gr
+           JOIN warehouses_demo w ON w.warehouse_id = gr.warehouse_id
+           JOIN regions r ON r.region_id = w.region_id
+           WHERE gr.source_type = 'PRODUCTION_COMPLETION' AND upper(r.region_code) = upper(?)`,
+          ...scopeArgs
+        )
+      : db.get<{ qty: number }>("SELECT COALESCE(SUM(received_qty), 0) as qty FROM goods_receipts WHERE source_type = 'PRODUCTION_COMPLETION'"),
+    scoped
+      ? db.get<{ ordered: number; fulfilled: number }>(
+          `SELECT COALESCE(SUM(l.quantity), 0) as ordered, COALESCE(SUM(l.fulfilled_qty), 0) as fulfilled
+           FROM dealer_order_lines l
+           JOIN dealer_orders_demo o ON o.dealer_order_id = l.dealer_order_id
+           JOIN regions r ON r.region_id = o.region_id
+           WHERE o.status != 'CANCELLED' AND upper(r.region_code) = upper(?)`,
+          ...scopeArgs
+        )
+      : db.get<{ ordered: number; fulfilled: number }>(
+          `SELECT COALESCE(SUM(l.quantity), 0) as ordered, COALESCE(SUM(l.fulfilled_qty), 0) as fulfilled
+           FROM dealer_order_lines l
+           JOIN dealer_orders_demo o ON o.dealer_order_id = l.dealer_order_id
+           WHERE o.status != 'CANCELLED'`
+        ),
+    scoped
+      ? db.get<{ accepted: number }>(
+          `SELECT COALESCE(SUM(p.accepted_qty), 0) as accepted
+           FROM proof_of_delivery p
+           JOIN shipments_demo s ON s.shipment_id = p.shipment_id
+           JOIN dealers_demo d ON d.dealer_id = s.dealer_id
+           JOIN regions r ON r.region_id = d.region_id
+           WHERE upper(r.region_code) = upper(?)`,
+          ...scopeArgs
+        )
+      : db.get<{ accepted: number }>('SELECT COALESCE(SUM(accepted_qty), 0) as accepted FROM proof_of_delivery'),
+    scoped
+      ? db.get<{ ordered: number; received: number }>(
+          `SELECT COALESCE(SUM(pol.ordered_qty), 0) as ordered, COALESCE(SUM(pol.received_qty), 0) as received
+           FROM purchase_order_lines pol
+           JOIN purchase_orders po ON po.po_id = pol.po_id
+           JOIN warehouses_demo w ON w.warehouse_id = po.warehouse_id
+           JOIN regions r ON r.region_id = w.region_id
+           WHERE po.status NOT IN ('CANCELLED','REJECTED') AND upper(r.region_code) = upper(?)`,
+          ...scopeArgs
+        )
+      : db.get<{ ordered: number; received: number }>(
+          `SELECT COALESCE(SUM(pol.ordered_qty), 0) as ordered, COALESCE(SUM(pol.received_qty), 0) as received
+           FROM purchase_order_lines pol
+           JOIN purchase_orders po ON po.po_id = pol.po_id
+           WHERE po.status NOT IN ('CANCELLED','REJECTED')`
+        ),
+    scoped
+      ? db.get<{ on_hand: number; available: number }>(
+          `SELECT COALESCE(SUM(b.on_hand), 0) as on_hand,
+                  COALESCE(SUM(CASE WHEN (b.on_hand - b.reserved - b.quarantined - b.blocked) > 0 THEN (b.on_hand - b.reserved - b.quarantined - b.blocked) ELSE 0 END), 0) as available
+           FROM inventory_balances b
+           JOIN warehouses_demo w ON w.warehouse_id = b.warehouse_id
+           JOIN regions r ON r.region_id = w.region_id
+           WHERE upper(r.region_code) = upper(?)`,
+          ...scopeArgs
+        )
+      : db.get<{ on_hand: number; available: number }>(
+          `SELECT COALESCE(SUM(on_hand), 0) as on_hand,
+                  COALESCE(SUM(CASE WHEN (on_hand - reserved - quarantined - blocked) > 0 THEN (on_hand - reserved - quarantined - blocked) ELSE 0 END), 0) as available
+           FROM inventory_balances`
+        ),
+    db.get<{ cnt: number }>(
+      "SELECT COUNT(*) as cnt FROM public_supply_facts WHERE source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD'"
+    ),
+    db.get<{ cnt: number }>(
+      "SELECT COUNT(*) as cnt FROM industry_production_benchmarks WHERE source_document_code = 'USER-BENCHMARK' OR source_sheet = 'MANUAL_CRUD'"
+    ),
+  ]);
+
+  const productionPlannedQty = Number(prodAgg?.planned ?? 0);
+  const productionCompletedQty = Number(prodAgg?.completed ?? 0);
+  const dealerOrdersTotalQty = Number(dealerAgg?.ordered ?? 0);
+  const dealerOrdersFulfilledQty = Number(dealerAgg?.fulfilled ?? 0);
+
+  return {
+    productionPlannedQty,
+    productionCompletedQty,
+    productionAttainmentPct:
+      productionPlannedQty > 0 ? Number(((productionCompletedQty / productionPlannedQty) * 100).toFixed(1)) : 0,
+    fgGrnPostedQty: Number(fgGrnAgg?.qty ?? 0),
+    dealerOrdersTotalQty,
+    dealerOrdersFulfilledQty,
+    dealerFulfillmentPct:
+      dealerOrdersTotalQty > 0 ? Number(((dealerOrdersFulfilledQty / dealerOrdersTotalQty) * 100).toFixed(1)) : 0,
+    podDeliveredQty: Number(podAgg?.accepted ?? 0),
+    poOrderedQty: Number(poAgg?.ordered ?? 0),
+    poReceivedQty: Number(poAgg?.received ?? 0),
+    totalInventoryOnHand: Number(invAgg?.on_hand ?? 0),
+    totalInventoryAvailable: Number(invAgg?.available ?? 0),
+    manualSupplyFactsCount: Number(manualFactAgg?.cnt ?? 0),
+    manualBenchmarksCount: Number(manualBenchAgg?.cnt ?? 0),
   };
 }
 
 export async function getWorkspaceOverview(db: DbClient, user: AuthUser) {
   const latestSales = await db.get(
-    `SELECT period_code, value, yoy_rate FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'SALES' AND region_code = 'GLOBAL' AND period_grain = 'MONTHLY'
-     ORDER BY period_code DESC LIMIT 1`
+    `SELECT period_code, value, yoy_rate, source_document_code, data_status FROM public_supply_facts
+     WHERE data_status IN ('REAL_PUBLIC', 'SYNTHETIC') AND measure_group = 'SALES' AND region_code = 'GLOBAL' AND scope_label = region_code AND period_grain = 'MONTHLY'
+     ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, period_code DESC LIMIT 1`
   );
   const latestProd = await db.get(
-    `SELECT period_code, value, yoy_rate FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = 'PRODUCTION' AND region_code = 'GLOBAL' AND period_grain = 'MONTHLY'
-     ORDER BY period_code DESC LIMIT 1`
+    `SELECT period_code, value, yoy_rate, source_document_code, data_status FROM public_supply_facts
+     WHERE data_status IN ('REAL_PUBLIC', 'SYNTHETIC') AND measure_group = 'PRODUCTION' AND region_code = 'GLOBAL' AND scope_label = region_code AND period_grain = 'MONTHLY'
+     ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, period_code DESC LIMIT 1`
   );
 
   const allowedApprovalTypes = getAllowedApprovalEntityTypes(user);
@@ -141,6 +256,8 @@ export async function getWorkspaceOverview(db: DbClient, user: AuthUser) {
         ))?.cnt ?? 0
   );
 
+  const liveOperations = await computeLiveOperationalSummary(db, user);
+
   return {
     roleCode: user.roleCode,
     regionScope: user.regionScope,
@@ -152,6 +269,7 @@ export async function getWorkspaceOverview(db: DbClient, user: AuthUser) {
       activeShipments: Number(activeShipments?.cnt ?? 0),
       unlinkedMrpShortages: Number(openShortages?.cnt ?? 0),
     },
+    liveOperations,
     moduleCounts: {
       demandPlans: demandPlanCount,
       purchaseOrders: poCount,
@@ -164,34 +282,300 @@ export async function getWorkspaceOverview(db: DbClient, user: AuthUser) {
   };
 }
 
+function enrichBenchmarkRow<T extends Record<string, unknown>>(row: T) {
+  const isUserInput = row.source_document_code === 'USER-BENCHMARK' || row.source_sheet === 'MANUAL_CRUD';
+  const editable = Number(row.is_synthetic) === 1 && row.data_status !== 'INDUSTRY_CONTEXT';
+  return {
+    ...row,
+    is_user_input: isUserInput,
+    editable,
+  };
+}
+
+export async function listIndustryBenchmarks(
+  db: DbClient,
+  filters?: { sourceMode?: 'ALL' | 'OFFICIAL' | 'OPERATIONAL' }
+) {
+  const mode = filters?.sourceMode ?? 'ALL';
+  const where =
+    mode === 'OFFICIAL'
+      ? "WHERE data_status = 'INDUSTRY_CONTEXT' AND is_synthetic = 0"
+      : mode === 'OPERATIONAL'
+        ? "WHERE data_status = 'SYNTHETIC' AND is_synthetic = 1"
+        : '';
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT * FROM industry_production_benchmarks ${where}
+     ORDER BY CASE WHEN data_status = 'INDUSTRY_CONTEXT' THEN 0 WHEN source_document_code = 'USER-BENCHMARK' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, period_label DESC, country_or_region ASC`
+  );
+  return rows.map(enrichBenchmarkRow);
+}
+
+export async function createIndustryBenchmark(
+  db: DbClient,
+  params: {
+    countryOrRegion: string;
+    vehicleCategory: string;
+    periodLabel: string;
+    ytdValue: number;
+    variationPct?: number | null;
+    unit?: string;
+    notes?: string;
+    actor: AuthUser;
+    requestId: string;
+  }
+) {
+  const countryOrRegion = params.countryOrRegion.trim();
+  const vehicleCategory = params.vehicleCategory.trim() || 'All Vehicles';
+  const periodLabel = params.periodLabel.trim();
+  if (!countryOrRegion || !periodLabel) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'countryOrRegion and periodLabel are required.');
+  }
+  if (!Number.isFinite(params.ytdValue) || params.ytdValue < 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'ytdValue must be a non-negative number.');
+  }
+  const unit = params.unit?.trim() || 'vehicles';
+  const rowRef = params.notes?.trim() ? params.notes.trim().slice(0, 160) : `CRUD:${params.actor.email}`;
+  const benchmarkId = newId('BMK');
+  const now = nowIso();
+
+  return withTransaction(db, async () => {
+    try {
+      await db.run(
+        `INSERT INTO industry_production_benchmarks (
+           benchmark_id, country_or_region, vehicle_category, period_label, ytd_value, variation_pct,
+           unit, source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'USER-BENCHMARK', 'MANUAL_CRUD', ?, NULL, 'SYNTHETIC', 1)`,
+        benchmarkId,
+        countryOrRegion,
+        vehicleCategory,
+        periodLabel,
+        params.ytdValue,
+        params.variationPct ?? null,
+        unit,
+        rowRef
+      );
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new AppError(
+          409,
+          'DUPLICATE_BENCHMARK',
+          `An operational benchmark for ${countryOrRegion} / ${vehicleCategory} / ${periodLabel} already exists.`
+        );
+      }
+      throw err;
+    }
+
+    await db.run(
+      `INSERT INTO data_lineage (
+         lineage_id, entity_type, entity_id, source_document_id, source_document_code, source_file,
+         source_sheet_or_page, source_row_reference, source_period, unit, import_batch_id,
+         data_status, is_synthetic, created_by, created_at
+       ) VALUES (?, 'OICA_BENCHMARK', ?, 'DOC-USER-INPUT-BENCHMARK', 'USER-BENCHMARK', 'operational-crud', 'MANUAL_CRUD', ?, ?, ?, NULL, 'SYNTHETIC', 1, ?, ?)`,
+      newId('LIN'),
+      benchmarkId,
+      rowRef,
+      periodLabel,
+      unit,
+      params.actor.userId,
+      now
+    );
+
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'BENCHMARK_CREATED',
+      entityType: 'INDUSTRY_BENCHMARK',
+      entityId: benchmarkId,
+      after: { countryOrRegion, vehicleCategory, periodLabel, ytdValue: params.ytdValue, variationPct: params.variationPct ?? null },
+      reason: params.notes,
+      requestId: params.requestId,
+    });
+
+    const created = await db.get<Record<string, unknown>>('SELECT * FROM industry_production_benchmarks WHERE benchmark_id = ?', benchmarkId);
+    return created ? enrichBenchmarkRow(created) : created;
+  });
+}
+
+export async function updateIndustryBenchmark(
+  db: DbClient,
+  params: {
+    benchmarkId: string;
+    countryOrRegion?: string;
+    vehicleCategory?: string;
+    periodLabel?: string;
+    ytdValue?: number;
+    variationPct?: number | null;
+    unit?: string;
+    notes?: string;
+    actor: AuthUser;
+    requestId: string;
+  }
+) {
+  return withTransaction(db, async () => {
+    const existing = await db.get<{
+      benchmark_id: string;
+      country_or_region: string;
+      vehicle_category: string;
+      period_label: string;
+      ytd_value: number | null;
+      variation_pct: number | null;
+      unit: string;
+      source_row_ref: string;
+      data_status: string;
+      is_synthetic: number;
+    }>('SELECT * FROM industry_production_benchmarks WHERE benchmark_id = ?', params.benchmarkId);
+    if (!existing) throw new AppError(404, 'NOT_FOUND', 'Industry benchmark record not found.');
+    if (existing.data_status === 'INDUSTRY_CONTEXT' || Number(existing.is_synthetic) === 0) {
+      throw new AppError(
+        403,
+        'OFFICIAL_RECORD_PROTECTED',
+        'Official imported OICA benchmark records cannot be modified directly. Create an operational benchmark instead.'
+      );
+    }
+
+    const nextCountry = params.countryOrRegion?.trim() || existing.country_or_region;
+    const nextCategory = params.vehicleCategory?.trim() || existing.vehicle_category;
+    const nextPeriod = params.periodLabel?.trim() || existing.period_label;
+    const nextVal = params.ytdValue !== undefined ? Number(params.ytdValue) : Number(existing.ytd_value ?? 0);
+    if (!Number.isFinite(nextVal) || nextVal < 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'ytdValue must be a non-negative number.');
+    }
+    const nextRowRef = params.notes !== undefined ? params.notes.trim().slice(0, 160) || `CRUD:${params.actor.email}` : existing.source_row_ref;
+
+    try {
+      await db.run(
+        `UPDATE industry_production_benchmarks
+         SET country_or_region = ?, vehicle_category = ?, period_label = ?, ytd_value = ?, variation_pct = ?,
+             unit = ?, source_sheet = 'MANUAL_CRUD', source_row_ref = ?
+         WHERE benchmark_id = ?`,
+        nextCountry,
+        nextCategory,
+        nextPeriod,
+        nextVal,
+        params.variationPct !== undefined ? params.variationPct : existing.variation_pct,
+        params.unit?.trim() || existing.unit,
+        nextRowRef,
+        existing.benchmark_id
+      );
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new AppError(409, 'DUPLICATE_BENCHMARK', 'Another benchmark with the same country, category, and period already exists.');
+      }
+      throw err;
+    }
+
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'BENCHMARK_UPDATED',
+      entityType: 'INDUSTRY_BENCHMARK',
+      entityId: existing.benchmark_id,
+      before: { countryOrRegion: existing.country_or_region, periodLabel: existing.period_label, ytdValue: existing.ytd_value },
+      after: { countryOrRegion: nextCountry, periodLabel: nextPeriod, ytdValue: nextVal },
+      reason: params.notes,
+      requestId: params.requestId,
+    });
+
+    const updated = await db.get<Record<string, unknown>>('SELECT * FROM industry_production_benchmarks WHERE benchmark_id = ?', existing.benchmark_id);
+    return updated ? enrichBenchmarkRow(updated) : updated;
+  });
+}
+
+export async function deleteIndustryBenchmark(
+  db: DbClient,
+  params: { benchmarkId: string; actor: AuthUser; requestId: string }
+) {
+  return withTransaction(db, async () => {
+    const existing = await db.get<{
+      benchmark_id: string;
+      country_or_region: string;
+      period_label: string;
+      data_status: string;
+      is_synthetic: number;
+    }>('SELECT benchmark_id, country_or_region, period_label, data_status, is_synthetic FROM industry_production_benchmarks WHERE benchmark_id = ?', params.benchmarkId);
+    if (!existing) throw new AppError(404, 'NOT_FOUND', 'Industry benchmark record not found.');
+    if (existing.data_status === 'INDUSTRY_CONTEXT' || Number(existing.is_synthetic) === 0) {
+      throw new AppError(403, 'OFFICIAL_RECORD_PROTECTED', 'Official imported OICA benchmark records cannot be deleted.');
+    }
+
+    await db.run('DELETE FROM industry_production_benchmarks WHERE benchmark_id = ?', existing.benchmark_id);
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'BENCHMARK_DELETED',
+      entityType: 'INDUSTRY_BENCHMARK',
+      entityId: existing.benchmark_id,
+      before: existing,
+      requestId: params.requestId,
+    });
+    return { deleted: true, benchmark_id: existing.benchmark_id };
+  });
+}
+
 export async function getExecutiveReportData(db: DbClient) {
   const toyotaMonthly = await db.all(
-    `SELECT period_code, measure_group, region_code, value, yoy_rate, source_document_code
+    `SELECT period_code, measure_group, region_code, value, yoy_rate, source_document_code, data_status
      FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND period_grain = 'MONTHLY' AND region_code = 'GLOBAL'
+     WHERE data_status = 'REAL_PUBLIC' AND is_synthetic = 0 AND period_grain = 'MONTHLY' AND region_code = 'GLOBAL' AND scope_label = region_code
      ORDER BY period_code ASC`
   );
 
   const toyotaAnnual = await db.all(
-    `SELECT period_code, measure_group, region_code, value, yoy_rate, region_mapping_version, source_document_code
+    `SELECT period_code, measure_group, region_code, value, yoy_rate, region_mapping_version, source_document_code, data_status
      FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND period_grain = 'ANNUAL' AND region_code = 'GLOBAL'
+     WHERE data_status = 'REAL_PUBLIC' AND is_synthetic = 0 AND period_grain = 'ANNUAL' AND region_code = 'GLOBAL' AND scope_label = region_code
      ORDER BY period_code ASC`
+  );
+
+  const operationalMonthly = await db.all(
+    `SELECT p.fact_id, p.period_code, p.measure_group, p.region_code, p.value, p.yoy_rate, p.source_document_code, p.data_status
+     FROM public_supply_facts p
+     WHERE p.data_status = 'SYNTHETIC' AND p.is_synthetic = 1 AND p.period_grain = 'MONTHLY' AND p.region_code = 'GLOBAL' AND p.scope_label = p.region_code
+       AND ((p.source_document_code = 'USER-INPUT' OR p.source_sheet = 'MANUAL_CRUD')
+         OR NOT EXISTS (
+           SELECT 1 FROM public_supply_facts u
+           WHERE u.measure_group = p.measure_group AND u.scope_label = p.scope_label AND u.region_code = p.region_code
+             AND u.period_code = p.period_code AND u.period_grain = p.period_grain AND u.period_type = p.period_type
+             AND (u.source_document_code = 'USER-INPUT' OR u.source_sheet = 'MANUAL_CRUD')
+         ))
+     ORDER BY p.period_code ASC`
+  );
+
+  const operationalAnnual = await db.all(
+    `SELECT p.fact_id, p.period_code, p.measure_group, p.region_code, p.value, p.yoy_rate, p.region_mapping_version, p.source_document_code, p.data_status
+     FROM public_supply_facts p
+     WHERE p.data_status = 'SYNTHETIC' AND p.is_synthetic = 1 AND p.period_grain = 'ANNUAL' AND p.region_code = 'GLOBAL' AND p.scope_label = p.region_code
+       AND ((p.source_document_code = 'USER-INPUT' OR p.source_sheet = 'MANUAL_CRUD')
+         OR NOT EXISTS (
+           SELECT 1 FROM public_supply_facts u
+           WHERE u.measure_group = p.measure_group AND u.scope_label = p.scope_label AND u.region_code = p.region_code
+             AND u.period_code = p.period_code AND u.period_grain = p.period_grain AND u.period_type = p.period_type
+             AND (u.source_document_code = 'USER-INPUT' OR u.source_sheet = 'MANUAL_CRUD')
+         ))
+     ORDER BY p.period_code ASC`
   );
 
   const oicaBenchmarks = await db.all(
     `SELECT * FROM industry_production_benchmarks WHERE data_status = 'INDUSTRY_CONTEXT' AND is_synthetic = 0 ORDER BY period_label DESC, country_or_region ASC`
   );
 
-  const supplierAggregates = await db.all('SELECT * FROM public_supplier_aggregates ORDER BY fiscal_year DESC');
+  const [allBenchmarks, supplierAggregates, liveOperationalSummary] = await Promise.all([
+    listIndustryBenchmarks(db, { sourceMode: 'ALL' }),
+    db.all('SELECT * FROM public_supplier_aggregates ORDER BY fiscal_year DESC'),
+    computeLiveOperationalSummary(db),
+  ]);
 
   return {
     toyotaMonthly,
     toyotaAnnual,
+    operationalMonthly,
+    operationalAnnual,
     oicaBenchmarks,
+    allBenchmarks,
     supplierAggregates,
+    liveOperationalSummary,
     isolationNotice:
-      'OICA world vehicle production benchmarks (INDUSTRY_CONTEXT) are strictly isolated from Toyota public actuals (REAL_PUBLIC) and synthetic operational counts (SYNTHETIC).',
+      'OICA world vehicle production benchmarks (INDUSTRY_CONTEXT) are strictly isolated from Toyota public actuals (REAL_PUBLIC) and synthetic/operational entries (SYNTHETIC).',
   };
 }
 
@@ -203,18 +587,35 @@ export async function buildDatasetExport(
   let provenance = 'SYNTHETIC';
   let sourceRef = 'SCM Nexus Operational Store';
 
+  const deriveSourceRef = (list: Record<string, unknown>[], fallback: string) => {
+    const codes = [...new Set(list.map((r) => String(r.source_document_code ?? '')).filter(Boolean))];
+    return codes.length ? codes.join(', ') : fallback;
+  };
+
   if (params.dataset === 'public_sales') {
     rows = await db.all<Record<string, unknown>>(
-      "SELECT * FROM public_supply_facts WHERE data_status = 'REAL_PUBLIC' ORDER BY period_grain, period_code"
+      "SELECT * FROM public_supply_facts WHERE data_status = 'REAL_PUBLIC' AND is_synthetic = 0 ORDER BY period_grain, period_code"
     );
     provenance = 'REAL_PUBLIC';
-    sourceRef = 'TS202609';
+    sourceRef = deriveSourceRef(rows, 'No verified public snapshot imported');
+  } else if (params.dataset === 'operational_sales') {
+    rows = await db.all<Record<string, unknown>>(
+      "SELECT * FROM public_supply_facts WHERE data_status = 'SYNTHETIC' AND is_synthetic = 1 ORDER BY period_grain, period_code"
+    );
+    provenance = 'SYNTHETIC';
+    sourceRef = deriveSourceRef(rows, 'USER-INPUT / DEMO-TOYOTA');
   } else if (params.dataset === 'oica_benchmark') {
     rows = await db.all<Record<string, unknown>>(
-      "SELECT * FROM industry_production_benchmarks WHERE data_status = 'INDUSTRY_CONTEXT'"
+      "SELECT * FROM industry_production_benchmarks WHERE data_status = 'INDUSTRY_CONTEXT' AND is_synthetic = 0"
     );
     provenance = 'INDUSTRY_CONTEXT';
-    sourceRef = 'OICA26';
+    sourceRef = deriveSourceRef(rows, 'No verified OICA benchmark imported');
+  } else if (params.dataset === 'all_benchmarks') {
+    rows = await db.all<Record<string, unknown>>(
+      'SELECT * FROM industry_production_benchmarks ORDER BY data_status ASC, period_label DESC, country_or_region ASC'
+    );
+    provenance = 'MIXED_ISOLATED';
+    sourceRef = deriveSourceRef(rows, 'USER-BENCHMARK / DEMO-OICA');
   } else if (params.dataset === 'inventory_ledger') {
     rows = await db.all<Record<string, unknown>>('SELECT * FROM inventory_movements ORDER BY occurred_at DESC');
     provenance = 'SYNTHETIC';
@@ -307,13 +708,33 @@ export async function stageAndParseWorkbook(
   params: {
     fileName: string;
     fileBuffer: Buffer;
-    sourceType: 'TOYOTA_MONTHLY_RESULTS' | 'OICA_BENCHMARK' | 'PARAMETER_UPDATE';
+    sourceType: 'TOYOTA_MONTHLY_RESULTS' | 'OICA_BENCHMARK';
     sourceDocumentCode?: string;
     uploadDir: string;
     actor: AuthUser;
     requestId: string;
   }
 ) {
+  if (!params.sourceDocumentCode) {
+    throw new AppError(400, 'SOURCE_DOCUMENT_REQUIRED', 'Select the source document before staging this import.');
+  }
+  const sourceDocument = await db.get<{
+    source_document_id: string;
+    source_type: string;
+    data_status: string;
+  }>(
+    'SELECT source_document_id, source_type, data_status FROM source_documents WHERE document_code = ?',
+    params.sourceDocumentCode
+  );
+  if (!sourceDocument) throw new AppError(404, 'SOURCE_DOCUMENT_NOT_FOUND', 'Selected source document was not found.');
+  if (sourceDocument.source_type !== params.sourceType) {
+    throw new AppError(400, 'SOURCE_TYPE_MISMATCH', 'Selected source document does not match the dataset type.');
+  }
+  const expectedDataStatus = params.sourceType === 'TOYOTA_MONTHLY_RESULTS' ? 'REAL_PUBLIC' : 'INDUSTRY_CONTEXT';
+  if (sourceDocument.data_status !== expectedDataStatus) {
+    throw new AppError(400, 'SOURCE_STATUS_MISMATCH', 'Selected source document has an incompatible data classification.');
+  }
+
   const maxSetting = await db.get<{ setting_value: string }>(
     "SELECT setting_value FROM system_settings WHERE setting_key = 'max_upload_mb'"
   );
@@ -372,21 +793,21 @@ export async function stageAndParseWorkbook(
   const checksum = `sha256:${sha256(params.fileBuffer)}`;
   const now = nowIso();
   const sheets = workbook.SheetNames;
-  const parsedRows = extractWorkbookRows(workbook, params.sourceType);
+  const parsedRows = params.sourceType === 'OICA_BENCHMARK'
+    ? extractOicaWorkbookRows(workbook)
+    : extractWorkbookRows(workbook, params.sourceType);
+  const sourceNotes = extractWorkbookNotes(workbook);
+  const notesMetadata = [
+    `Uploaded ${sheets.length} sheet(s), parsed ${parsedRows.length} row(s)`,
+    ...sourceNotes.map((note) => `${note.sheetName}!R${note.sourceRow}: ${note.text}`),
+  ].join('\n');
 
   return withTransaction(db, async () => {
-    const doc = params.sourceDocumentCode
-      ? await db.get<{ source_document_id: string }>(
-          'SELECT source_document_id FROM source_documents WHERE document_code = ?',
-          params.sourceDocumentCode
-        )
-      : undefined;
-
     await db.run(
       `INSERT INTO import_batches (batch_id, source_document_id, source_type, file_name, storage_key, checksum, status, uploaded_by, started_at, row_count, sheets_json, notes_metadata)
        VALUES (?, ?, ?, ?, ?, ?, 'STAGED', ?, ?, ?, ?, ?)`,
       batchId,
-      doc?.source_document_id ?? null,
+      sourceDocument.source_document_id,
       params.sourceType,
       safeBase,
       storageKey,
@@ -395,7 +816,7 @@ export async function stageAndParseWorkbook(
       now,
       parsedRows.length,
       JSON.stringify(sheets),
-      `Uploaded ${sheets.length} sheet(s), parsed ${parsedRows.length} row(s)`
+      notesMetadata
     );
 
     for (const pr of parsedRows) {
@@ -461,10 +882,15 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
           if (batch.source_type === 'OICA_BENCHMARK') {
             const country = String(payload.country_or_region ?? payload.country ?? '').trim();
             const period = String(payload.period_label ?? payload.period ?? '').trim();
+            const category = String(payload.vehicle_category ?? 'All Vehicles').trim();
             const valRaw = payload.ytd_value ?? payload.value;
             const val = valRaw === null || valRaw === undefined || valRaw === '' ? null : Number(valRaw);
+            const variationRaw = payload.variation_pct;
+            const variation = variationRaw === null || variationRaw === undefined || variationRaw === ''
+              ? null
+              : Number(variationRaw);
 
-            if (!country || !period || val === null || !Number.isFinite(val)) {
+            if (!country || !category || !period || val === null || !Number.isFinite(val) || (variation !== null && !Number.isFinite(variation))) {
               rejected++;
               await db.run('UPDATE import_rows SET normalized_payload_json = ?, validation_status = ? WHERE import_row_id = ?', null, 'REJECTED', r.import_row_id);
               await db.run(
@@ -481,7 +907,7 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
               );
               continue;
             }
-            const key = `${country}|${period}`;
+            const key = `${country}|${category}|${period}`;
             if (seenKeys.has(key)) {
               dup++;
               await db.run('UPDATE import_rows SET normalized_payload_json = ?, validation_status = ? WHERE import_row_id = ?', null, 'DUPLICATE_SKIPPED', r.import_row_id);
@@ -493,23 +919,44 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
               'UPDATE import_rows SET normalized_payload_json = ?, validation_status = ? WHERE import_row_id = ?',
               JSON.stringify({
                 country_or_region: country,
-                vehicle_category: String(payload.vehicle_category ?? 'All Vehicles'),
+                vehicle_category: category,
                 period_label: period,
                 ytd_value: val,
-                variation_pct: payload.variation_pct !== undefined && payload.variation_pct !== null ? Number(payload.variation_pct) : null,
+                variation_pct: variation,
+                source_column_reference: payload.source_column_reference ? String(payload.source_column_reference) : null,
               }),
               'ACCEPTED',
               r.import_row_id
             );
           } else {
+            if (payload._parserMode === 'TOYOTA_DETAIL_UNMAPPED') {
+              rejected++;
+              await db.run('UPDATE import_rows SET normalized_payload_json = ?, validation_status = ? WHERE import_row_id = ?', null, 'REJECTED', r.import_row_id);
+              await db.run(
+                `INSERT INTO data_quality_issues (issue_id, batch_id, row_reference, field_name, issue_code, severity, message, resolution_status, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`,
+                newId('DQI'),
+                batchId,
+                rowRef,
+                'detail_label',
+                'UNMAPPED_TOYOTA_DETAIL_SCOPE',
+                'ERROR',
+                `Toyota detail row scope is not mapped: ${String(payload.detail_label ?? 'unknown label')}.`,
+                now
+              );
+              continue;
+            }
+
             const measure = String(payload.measure_group ?? payload.measure ?? 'SALES').toUpperCase();
             const region = String(payload.region_code ?? payload.region ?? 'GLOBAL').toUpperCase();
+            const scopeLabel = String(payload.scope_label ?? region).trim();
+            const countryName = typeof payload.country_name === 'string' ? payload.country_name.trim() || null : null;
             const period = String(payload.period_code ?? payload.period ?? '').trim();
             const grain = /^\d{4}-\d{2}$/.test(period) ? 'MONTHLY' : /^\d{4}$/.test(period) ? 'ANNUAL' : null;
             const valRaw = payload.value;
             const val = valRaw === null || valRaw === undefined || valRaw === '' ? null : Number(valRaw);
 
-            if (!grain || val === null || !Number.isFinite(val) || val < 0) {
+            if (!scopeLabel || !grain || val === null || !Number.isFinite(val) || val < 0) {
               rejected++;
               await db.run('UPDATE import_rows SET normalized_payload_json = ?, validation_status = ? WHERE import_row_id = ?', null, 'REJECTED', r.import_row_id);
               await db.run(
@@ -526,7 +973,7 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
               );
               continue;
             }
-            const key = `${measure}|${region}|${period}|${grain}`;
+            const key = `${measure}|${scopeLabel}|${region}|${period}|${grain}`;
             if (seenKeys.has(key)) {
               dup++;
               await db.run('UPDATE import_rows SET normalized_payload_json = ?, validation_status = ? WHERE import_row_id = ?', null, 'DUPLICATE_SKIPPED', r.import_row_id);
@@ -537,9 +984,10 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
 
             const existingFact = await db.get<{ value: number | null; source_document_code: string }>(
               `SELECT value, source_document_code FROM public_supply_facts
-               WHERE measure_group = ? AND region_code = ? AND period_code = ? AND period_grain = ? AND data_status = 'REAL_PUBLIC'
+               WHERE measure_group = ? AND scope_label = ? AND region_code = ? AND period_code = ? AND period_grain = ? AND data_status = 'REAL_PUBLIC'
                LIMIT 1`,
               measure,
+              scopeLabel,
               region,
               period,
               grain
@@ -570,11 +1018,14 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
               JSON.stringify({
                 measure_group: measure,
                 region_code: region,
+                scope_label: scopeLabel,
+                country_name: countryName,
                 period_code: period,
                 period_grain: grain,
                 value: val,
                 yoy_rate: payload.yoy_rate !== undefined && payload.yoy_rate !== null ? Number(payload.yoy_rate) : null,
-                region_mapping_version: payload.region_mapping_version ?? 'POST_2022_01',
+                source_column_reference: payload.source_column_reference ?? (payload.source_column === undefined ? null : String(payload.source_column)),
+                region_mapping_version: Number(period.slice(0, 4)) <= 2021 ? 'PRE_2022_01' : 'POST_2022_01',
               }),
               'ACCEPTED',
               r.import_row_id
@@ -582,7 +1033,7 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
           }
         }
 
-        const nextStatus = accepted > 0 && rejected === 0 ? 'VALIDATED' : accepted > 0 ? 'VALIDATED' : 'VALIDATION_FAILED';
+        const nextStatus = accepted > 0 ? 'VALIDATED' : 'VALIDATION_FAILED';
         await db.run(
           'UPDATE import_batches SET status = ?, accepted_count = ?, rejected_count = ?, duplicate_count = ?, completed_at = ? WHERE batch_id = ?',
           nextStatus,
@@ -613,13 +1064,25 @@ export async function validateImportBatch(db: DbClient, batchId: string, actor: 
 
 export async function publishImportBatch(db: DbClient, batchId: string, actor: AuthUser, requestId: string) {
   return withTransaction(db, async () => {
-    const batch = await db.get<{ batch_id: string; source_type: string; file_name: string; status: string }>(
-      'SELECT * FROM import_batches WHERE batch_id = ?',
+    const batch = await db.get<{
+      batch_id: string;
+      source_document_id: string | null;
+      source_type: string;
+      file_name: string;
+      status: string;
+      source_document_code: string | null;
+    }>(
+      `SELECT ib.*, sd.document_code AS source_document_code
+       FROM import_batches ib LEFT JOIN source_documents sd ON sd.source_document_id = ib.source_document_id
+       WHERE ib.batch_id = ?`,
       batchId
     );
     if (!batch) throw new AppError(404, 'NOT_FOUND', 'Import batch not found.');
     if (batch.status !== 'VALIDATED') {
       throw new AppError(409, 'INVALID_STATE', 'Only VALIDATED import batches can be published.');
+    }
+    if (!batch.source_document_code) {
+      throw new AppError(409, 'SOURCE_DOCUMENT_REQUIRED', 'Import batch must be linked to a source document before publishing.');
     }
 
     const acceptedRows = await db.all<{
@@ -629,8 +1092,15 @@ export async function publishImportBatch(db: DbClient, batchId: string, actor: A
       normalized_payload_json: string;
     }>("SELECT * FROM import_rows WHERE batch_id = ? AND validation_status = 'ACCEPTED'", batchId);
 
+    const reconciliations = await db.all<{ natural_key: string; selected_snapshot: string }>(
+      'SELECT natural_key, selected_snapshot FROM snapshot_reconciliations WHERE batch_id = ?',
+      batchId
+    );
+    const reconciliationByKey = new Map(reconciliations.map((rec) => [rec.natural_key, rec.selected_snapshot]));
+
     const now = nowIso();
     let publishedCount = 0;
+    let skippedByReconciliationCount = 0;
 
     if (batch.source_type === 'OICA_BENCHMARK') {
       for (const r of acceptedRows) {
@@ -638,26 +1108,38 @@ export async function publishImportBatch(db: DbClient, batchId: string, actor: A
         const bid = newId('OICA');
         await db.run(
           `INSERT INTO industry_production_benchmarks (benchmark_id, country_or_region, vehicle_category, period_label, ytd_value, variation_pct, unit, source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic)
-           VALUES (?, ?, ?, ?, ?, ?, 'vehicles', 'OICA26', ?, ?, ?, 'INDUSTRY_CONTEXT', 0)
-           ON CONFLICT(country_or_region, vehicle_category, period_label, source_document_code) DO UPDATE SET ytd_value = excluded.ytd_value, variation_pct = excluded.variation_pct, import_batch_id = excluded.import_batch_id`,
+           VALUES (?, ?, ?, ?, ?, ?, 'vehicles', ?, ?, ?, ?, 'INDUSTRY_CONTEXT', 0)
+           ON CONFLICT(country_or_region, vehicle_category, period_label, source_document_code) DO UPDATE SET ytd_value = excluded.ytd_value, variation_pct = excluded.variation_pct, source_sheet = excluded.source_sheet, source_row_ref = excluded.source_row_ref, import_batch_id = excluded.import_batch_id`,
           bid,
           p.country_or_region,
           p.vehicle_category,
           p.period_label,
           p.ytd_value,
           p.variation_pct,
+          batch.source_document_code,
           r.sheet_name,
           `R${r.source_row}`,
           batchId
         );
+        const storedBenchmark = await db.get<{ benchmark_id: string }>(
+          `SELECT benchmark_id FROM industry_production_benchmarks
+           WHERE country_or_region = ? AND vehicle_category = ? AND period_label = ? AND source_document_code = ?`,
+          p.country_or_region,
+          p.vehicle_category,
+          p.period_label,
+          batch.source_document_code
+        );
         await db.run(
-          `INSERT INTO data_lineage (lineage_id, entity_type, entity_id, source_document_code, source_file, source_sheet_or_page, source_row_reference, source_period, import_batch_id, data_status, is_synthetic, created_by, created_at)
-           VALUES (?, 'OICA_BENCHMARK', ?, 'OICA26', ?, ?, ?, ?, ?, 'INDUSTRY_CONTEXT', 0, ?, ?)`,
+          `INSERT INTO data_lineage (lineage_id, entity_type, entity_id, source_document_id, source_document_code, source_file, source_sheet_or_page, source_row_reference, source_column_reference, source_period, import_batch_id, data_status, is_synthetic, created_by, created_at)
+           VALUES (?, 'OICA_BENCHMARK', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INDUSTRY_CONTEXT', 0, ?, ?)`,
           newId('LIN'),
-          bid,
+          storedBenchmark?.benchmark_id ?? bid,
+          batch.source_document_id,
+          batch.source_document_code,
           batch.file_name,
           r.sheet_name,
           `R${r.source_row}`,
+          p.source_column_reference ?? null,
           p.period_label,
           batchId,
           actor.userId,
@@ -668,35 +1150,57 @@ export async function publishImportBatch(db: DbClient, batchId: string, actor: A
     } else {
       for (const r of acceptedRows) {
         const p = JSON.parse(r.normalized_payload_json);
+        const naturalKey = `${p.measure_group}|${p.scope_label}|${p.region_code}|${p.period_code}|${p.period_grain}`;
+        if (reconciliationByKey.get(naturalKey) === 'PRIMARY') {
+          skippedByReconciliationCount++;
+          continue;
+        }
         const fid = newId('FACT');
         const periodStart = p.period_grain === 'MONTHLY' ? `${p.period_code}-01` : `${p.period_code}-01-01`;
         await db.run(
-          `INSERT INTO public_supply_facts (fact_id, measure_group, scope_label, region_code, period_code, period_start, period_grain, period_type, value, yoy_rate, unit, region_mapping_version, source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTUAL', ?, ?, 'vehicles', 'POST_2022_01', 'TS202609', ?, ?, ?, 'REAL_PUBLIC', 0)
-           ON CONFLICT(measure_group, scope_label, region_code, period_code, period_grain, period_type, source_document_code) DO UPDATE SET value = excluded.value, yoy_rate = excluded.yoy_rate, import_batch_id = excluded.import_batch_id`,
+          `INSERT INTO public_supply_facts (fact_id, measure_group, scope_label, region_code, country_name, period_code, period_start, period_grain, period_type, value, yoy_rate, unit, region_mapping_version, source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTUAL', ?, ?, 'vehicles', ?, ?, ?, ?, ?, 'REAL_PUBLIC', 0)
+           ON CONFLICT(measure_group, scope_label, region_code, period_code, period_grain, period_type, source_document_code) DO UPDATE SET country_name = excluded.country_name, value = excluded.value, yoy_rate = excluded.yoy_rate, region_mapping_version = excluded.region_mapping_version, source_sheet = excluded.source_sheet, source_row_ref = excluded.source_row_ref, import_batch_id = excluded.import_batch_id`,
           fid,
           p.measure_group,
+          p.scope_label,
           p.region_code,
-          p.region_code,
+          p.country_name,
           p.period_code,
           periodStart,
           p.period_grain,
           p.value,
           p.yoy_rate,
+          p.region_mapping_version,
+          batch.source_document_code,
           r.sheet_name,
           `R${r.source_row}`,
           batchId
         );
+        const storedFact = await db.get<{ fact_id: string }>(
+          `SELECT fact_id FROM public_supply_facts
+           WHERE measure_group = ? AND scope_label = ? AND region_code = ? AND period_code = ? AND period_grain = ? AND period_type = 'ACTUAL' AND source_document_code = ?`,
+          p.measure_group,
+          p.scope_label,
+          p.region_code,
+          p.period_code,
+          p.period_grain,
+          batch.source_document_code
+        );
         await db.run(
-          `INSERT INTO data_lineage (lineage_id, entity_type, entity_id, source_document_code, source_file, source_sheet_or_page, source_row_reference, source_period, period_grain, import_batch_id, data_status, is_synthetic, created_by, created_at)
-           VALUES (?, 'PUBLIC_SUPPLY_FACT', ?, 'TS202609', ?, ?, ?, ?, ?, ?, 'REAL_PUBLIC', 0, ?, ?)`,
+          `INSERT INTO data_lineage (lineage_id, entity_type, entity_id, source_document_id, source_document_code, source_file, source_sheet_or_page, source_row_reference, source_column_reference, source_period, period_grain, region_mapping_version, import_batch_id, data_status, is_synthetic, created_by, created_at)
+           VALUES (?, 'PUBLIC_SUPPLY_FACT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'REAL_PUBLIC', 0, ?, ?)`,
           newId('LIN'),
-          fid,
+          storedFact?.fact_id ?? fid,
+          batch.source_document_id,
+          batch.source_document_code,
           batch.file_name,
           r.sheet_name,
           `R${r.source_row}`,
+          p.source_column_reference ?? null,
           p.period_code,
           p.period_grain,
+          p.region_mapping_version,
           batchId,
           actor.userId,
           now
@@ -713,11 +1217,12 @@ export async function publishImportBatch(db: DbClient, batchId: string, actor: A
       action: 'IMPORT_BATCH_PUBLISHED',
       entityType: 'IMPORT_BATCH',
       entityId: batchId,
-      after: { publishedCount },
+      after: { publishedCount, skippedByReconciliationCount },
       requestId,
     });
 
-    return getImportBatchDetail(db, batchId);
+    const detail = await getImportBatchDetail(db, batchId);
+    return { ...detail, publishedCount, skippedByReconciliationCount };
   });
 }
 
@@ -1093,10 +1598,15 @@ export async function listMasterData(db: DbClient) {
   };
 }
 
+const VALID_WAREHOUSE_TYPES = ['RAW_MATERIAL', 'FINISHED_GOODS', 'DEALER', 'MIXED'] as const;
+const VALID_ACTIVE_STATUSES = ['ACTIVE', 'INACTIVE'] as const;
+
+export type MasterEntityType = 'MODEL' | 'PART' | 'WAREHOUSE' | 'DEALER' | 'CARRIER' | 'FACTORY' | 'SUPPLIER';
+
 export async function createMasterEntity(
   db: DbClient,
   params: {
-    entityType: 'MODEL' | 'PART' | 'WAREHOUSE' | 'DEALER' | 'CARRIER';
+    entityType: MasterEntityType;
     payload: Record<string, unknown>;
     actor: AuthUser;
     requestId: string;
@@ -1105,63 +1615,116 @@ export async function createMasterEntity(
   return withTransaction(db, async () => {
     const p = params.payload;
     let id = '';
+    const requireNonEmpty = (val: unknown, field: string) => {
+      const s = typeof val === 'string' ? val.trim() : '';
+      if (!s) throw new AppError(400, 'VALIDATION_ERROR', `${field} is required.`);
+      return s;
+    };
     try {
       if (params.entityType === 'MODEL') {
+        const modelCode = requireNonEmpty(p.modelCode, 'modelCode').toUpperCase();
+        const modelName = requireNonEmpty(p.modelName, 'modelName');
         id = newId('MOD');
         await db.run(
           `INSERT INTO vehicle_models_demo (model_id, model_code, model_name, variant_code, category_name, abc_class, status, data_status, is_synthetic)
            VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
           id,
-          String(p.modelCode).trim().toUpperCase(),
-          String(p.modelName).trim(),
+          modelCode,
+          modelName,
           String(p.variantCode || 'STD').trim(),
           String(p.categoryName || 'Passenger').trim(),
-          String(p.abcClass || 'A')
+          String(p.abcClass || 'A').trim().toUpperCase()
         );
       } else if (params.entityType === 'PART') {
+        const partCode = requireNonEmpty(p.partCode, 'partCode').toUpperCase();
+        const partName = requireNonEmpty(p.partName, 'partName');
         id = newId('PRT');
         await db.run(
           `INSERT INTO parts_demo (part_id, part_code, part_name, category, unit, status, data_status, is_synthetic)
            VALUES (?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
           id,
-          String(p.partCode).trim().toUpperCase(),
-          String(p.partName).trim(),
+          partCode,
+          partName,
           String(p.category || 'COMPONENT').trim(),
           String(p.unit || 'units').trim()
         );
       } else if (params.entityType === 'WAREHOUSE') {
+        const warehouseCode = requireNonEmpty(p.warehouseCode, 'warehouseCode').toUpperCase();
+        const warehouseName = requireNonEmpty(p.warehouseName, 'warehouseName');
+        const warehouseType = String(p.warehouseType || 'MIXED').trim().toUpperCase();
+        if (!VALID_WAREHOUSE_TYPES.includes(warehouseType as (typeof VALID_WAREHOUSE_TYPES)[number])) {
+          throw new AppError(
+            400,
+            'VALIDATION_ERROR',
+            `Invalid warehouseType '${warehouseType}'. Must be one of: ${VALID_WAREHOUSE_TYPES.join(', ')}.`
+          );
+        }
         id = newId('WH');
         await db.run(
           `INSERT INTO warehouses_demo (warehouse_id, warehouse_code, warehouse_name, warehouse_type, region_id, location_label, status, data_status, is_synthetic)
            VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
           id,
-          String(p.warehouseCode).trim().toUpperCase(),
-          String(p.warehouseName).trim(),
-          String(p.warehouseType || 'MIXED'),
+          warehouseCode,
+          warehouseName,
+          warehouseType,
           String(p.regionId || 'REG_JP'),
-          String(p.locationLabel || 'Regional Hub')
+          String(p.locationLabel || 'Regional Hub').trim()
         );
       } else if (params.entityType === 'DEALER') {
+        const dealerCode = requireNonEmpty(p.dealerCode, 'dealerCode').toUpperCase();
+        const dealerName = requireNonEmpty(p.dealerName, 'dealerName');
         id = newId('DLR');
         await db.run(
           `INSERT INTO dealers_demo (dealer_id, dealer_code, dealer_name, region_id, warehouse_id, location_label, status, data_status, is_synthetic)
            VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
           id,
-          String(p.dealerCode).trim().toUpperCase(),
-          String(p.dealerName).trim(),
+          dealerCode,
+          dealerName,
           String(p.regionId || 'REG_JP'),
           p.warehouseId ? String(p.warehouseId) : null,
-          String(p.locationLabel || 'Metro Network')
+          String(p.locationLabel || 'Metro Network').trim()
         );
       } else if (params.entityType === 'CARRIER') {
+        const carrierCode = requireNonEmpty(p.carrierCode, 'carrierCode').toUpperCase();
+        const carrierName = requireNonEmpty(p.carrierName, 'carrierName');
         id = newId('CAR');
         await db.run(
           `INSERT INTO carriers_demo (carrier_id, carrier_code, carrier_name, supported_modes, status, data_status, is_synthetic)
            VALUES (?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
           id,
-          String(p.carrierCode).trim().toUpperCase(),
-          String(p.carrierName).trim(),
-          String(p.supportedModes || 'ROAD')
+          carrierCode,
+          carrierName,
+          String(p.supportedModes || 'ROAD').trim()
+        );
+      } else if (params.entityType === 'FACTORY') {
+        const factoryCode = requireNonEmpty(p.factoryCode, 'factoryCode').toUpperCase();
+        const factoryName = requireNonEmpty(p.factoryName, 'factoryName');
+        id = newId('FAC');
+        await db.run(
+          `INSERT INTO factories (factory_id, factory_code, factory_name, region_id, location_label, process_scope, status, data_status, is_synthetic)
+           VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
+          id,
+          factoryCode,
+          factoryName,
+          String(p.regionId || 'REG_JP'),
+          String(p.locationLabel || 'Regional Plant').trim(),
+          String(p.processScope || 'Final Assembly').trim()
+        );
+      } else if (params.entityType === 'SUPPLIER') {
+        const supplierCode = requireNonEmpty(p.supplierCode, 'supplierCode').toUpperCase();
+        const supplierName = requireNonEmpty(p.supplierName, 'supplierName');
+        const contactEmail = requireNonEmpty(p.contactEmail, 'contactEmail').toLowerCase();
+        id = newId('SUP');
+        await db.run(
+          `INSERT INTO suppliers_demo (supplier_id, supplier_code, supplier_name, region_id, category, contact_name, contact_email, status, data_status, is_synthetic)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)`,
+          id,
+          supplierCode,
+          supplierName,
+          String(p.regionId || 'REG_JP'),
+          String(p.category || 'Components').trim(),
+          String(p.contactName || 'Supplier Contact').trim(),
+          contactEmail
         );
       } else {
         throw new AppError(400, 'INVALID_ENTITY_TYPE', `Unsupported master entity type: ${params.entityType}`);
@@ -1191,7 +1754,7 @@ export async function createMasterEntity(
 export async function updateMasterEntity(
   db: DbClient,
   params: {
-    entityType: 'MODEL' | 'PART' | 'WAREHOUSE' | 'DEALER' | 'CARRIER';
+    entityType: MasterEntityType;
     id: string;
     payload: Record<string, unknown>;
     actor: AuthUser;
@@ -1200,48 +1763,151 @@ export async function updateMasterEntity(
 ) {
   return withTransaction(db, async () => {
     const p = params.payload;
+    if (p.status !== undefined && p.status !== null) {
+      const s = String(p.status).toUpperCase();
+      if (!VALID_ACTIVE_STATUSES.includes(s as (typeof VALID_ACTIVE_STATUSES)[number])) {
+        throw new AppError(400, 'VALIDATION_ERROR', `Invalid status '${s}'. Must be ACTIVE or INACTIVE.`);
+      }
+    }
+    let updChanges = 0;
     if (params.entityType === 'MODEL') {
-      await db.run(
-        'UPDATE vehicle_models_demo SET model_name = COALESCE(?, model_name), abc_class = COALESCE(?, abc_class), status = COALESCE(?, status) WHERE model_id = ?',
-        p.modelName ? String(p.modelName) : null,
-        p.abcClass ? String(p.abcClass) : null,
-        p.status ? String(p.status) : null,
+      const upd = await db.run(
+        `UPDATE vehicle_models_demo
+         SET model_name = COALESCE(?, model_name),
+             variant_code = COALESCE(?, variant_code),
+             category_name = COALESCE(?, category_name),
+             abc_class = COALESCE(?, abc_class),
+             status = COALESCE(?, status)
+         WHERE model_id = ?`,
+        p.modelName ? String(p.modelName).trim() : null,
+        p.variantCode ? String(p.variantCode).trim() : null,
+        p.categoryName ? String(p.categoryName).trim() : null,
+        p.abcClass ? String(p.abcClass).trim().toUpperCase() : null,
+        p.status ? String(p.status).toUpperCase() : null,
         params.id
       );
+      updChanges = upd.changes;
     } else if (params.entityType === 'PART') {
-      await db.run(
-        'UPDATE parts_demo SET part_name = COALESCE(?, part_name), category = COALESCE(?, category), status = COALESCE(?, status) WHERE part_id = ?',
-        p.partName ? String(p.partName) : null,
-        p.category ? String(p.category) : null,
-        p.status ? String(p.status) : null,
+      const upd = await db.run(
+        `UPDATE parts_demo
+         SET part_name = COALESCE(?, part_name),
+             category = COALESCE(?, category),
+             unit = COALESCE(?, unit),
+             status = COALESCE(?, status)
+         WHERE part_id = ?`,
+        p.partName ? String(p.partName).trim() : null,
+        p.category ? String(p.category).trim() : null,
+        p.unit ? String(p.unit).trim() : null,
+        p.status ? String(p.status).toUpperCase() : null,
         params.id
       );
+      updChanges = upd.changes;
     } else if (params.entityType === 'WAREHOUSE') {
-      await db.run(
-        'UPDATE warehouses_demo SET warehouse_name = COALESCE(?, warehouse_name), location_label = COALESCE(?, location_label), status = COALESCE(?, status) WHERE warehouse_id = ?',
-        p.warehouseName ? String(p.warehouseName) : null,
-        p.locationLabel ? String(p.locationLabel) : null,
-        p.status ? String(p.status) : null,
+      let nextType: string | null = null;
+      if (p.warehouseType !== undefined && p.warehouseType !== null) {
+        nextType = String(p.warehouseType).trim().toUpperCase();
+        if (!VALID_WAREHOUSE_TYPES.includes(nextType as (typeof VALID_WAREHOUSE_TYPES)[number])) {
+          throw new AppError(
+            400,
+            'VALIDATION_ERROR',
+            `Invalid warehouseType '${nextType}'. Must be one of: ${VALID_WAREHOUSE_TYPES.join(', ')}.`
+          );
+        }
+      }
+      const upd = await db.run(
+        `UPDATE warehouses_demo
+         SET warehouse_name = COALESCE(?, warehouse_name),
+             warehouse_type = COALESCE(?, warehouse_type),
+             region_id = COALESCE(?, region_id),
+             location_label = COALESCE(?, location_label),
+             status = COALESCE(?, status)
+         WHERE warehouse_id = ?`,
+        p.warehouseName ? String(p.warehouseName).trim() : null,
+        nextType,
+        p.regionId ? String(p.regionId) : null,
+        p.locationLabel ? String(p.locationLabel).trim() : null,
+        p.status ? String(p.status).toUpperCase() : null,
         params.id
       );
+      updChanges = upd.changes;
     } else if (params.entityType === 'DEALER') {
-      await db.run(
-        'UPDATE dealers_demo SET dealer_name = COALESCE(?, dealer_name), location_label = COALESCE(?, location_label), status = COALESCE(?, status) WHERE dealer_id = ?',
-        p.dealerName ? String(p.dealerName) : null,
-        p.locationLabel ? String(p.locationLabel) : null,
-        p.status ? String(p.status) : null,
+      const existingDealer = await db.get<{ warehouse_id: string | null }>(
+        'SELECT warehouse_id FROM dealers_demo WHERE dealer_id = ?',
         params.id
       );
+      if (!existingDealer) throw new AppError(404, 'NOT_FOUND', `DEALER ${params.id} not found.`);
+      const nextWh = p.warehouseId !== undefined ? (p.warehouseId ? String(p.warehouseId) : null) : existingDealer.warehouse_id;
+      const upd = await db.run(
+        `UPDATE dealers_demo
+         SET dealer_name = COALESCE(?, dealer_name),
+             region_id = COALESCE(?, region_id),
+             warehouse_id = ?,
+             location_label = COALESCE(?, location_label),
+             status = COALESCE(?, status)
+         WHERE dealer_id = ?`,
+        p.dealerName ? String(p.dealerName).trim() : null,
+        p.regionId ? String(p.regionId) : null,
+        nextWh,
+        p.locationLabel ? String(p.locationLabel).trim() : null,
+        p.status ? String(p.status).toUpperCase() : null,
+        params.id
+      );
+      updChanges = upd.changes;
     } else if (params.entityType === 'CARRIER') {
-      await db.run(
-        'UPDATE carriers_demo SET carrier_name = COALESCE(?, carrier_name), supported_modes = COALESCE(?, supported_modes), status = COALESCE(?, status) WHERE carrier_id = ?',
-        p.carrierName ? String(p.carrierName) : null,
-        p.supportedModes ? String(p.supportedModes) : null,
-        p.status ? String(p.status) : null,
+      const upd = await db.run(
+        `UPDATE carriers_demo
+         SET carrier_name = COALESCE(?, carrier_name),
+             supported_modes = COALESCE(?, supported_modes),
+             status = COALESCE(?, status)
+         WHERE carrier_id = ?`,
+        p.carrierName ? String(p.carrierName).trim() : null,
+        p.supportedModes ? String(p.supportedModes).trim() : null,
+        p.status ? String(p.status).toUpperCase() : null,
         params.id
       );
+      updChanges = upd.changes;
+    } else if (params.entityType === 'FACTORY') {
+      const upd = await db.run(
+        `UPDATE factories
+         SET factory_name = COALESCE(?, factory_name),
+             region_id = COALESCE(?, region_id),
+             location_label = COALESCE(?, location_label),
+             process_scope = COALESCE(?, process_scope),
+             status = COALESCE(?, status)
+         WHERE factory_id = ?`,
+        p.factoryName ? String(p.factoryName).trim() : null,
+        p.regionId ? String(p.regionId) : null,
+        p.locationLabel ? String(p.locationLabel).trim() : null,
+        p.processScope ? String(p.processScope).trim() : null,
+        p.status ? String(p.status).toUpperCase() : null,
+        params.id
+      );
+      updChanges = upd.changes;
+    } else if (params.entityType === 'SUPPLIER') {
+      const upd = await db.run(
+        `UPDATE suppliers_demo
+         SET supplier_name = COALESCE(?, supplier_name),
+             region_id = COALESCE(?, region_id),
+             category = COALESCE(?, category),
+             contact_name = COALESCE(?, contact_name),
+             contact_email = COALESCE(?, contact_email),
+             status = COALESCE(?, status)
+         WHERE supplier_id = ?`,
+        p.supplierName ? String(p.supplierName).trim() : null,
+        p.regionId ? String(p.regionId) : null,
+        p.category ? String(p.category).trim() : null,
+        p.contactName ? String(p.contactName).trim() : null,
+        p.contactEmail ? String(p.contactEmail).trim().toLowerCase() : null,
+        p.status ? String(p.status).toUpperCase() : null,
+        params.id
+      );
+      updChanges = upd.changes;
     } else {
       throw new AppError(400, 'INVALID_ENTITY_TYPE', `Unsupported master entity type: ${params.entityType}`);
+    }
+
+    if (updChanges === 0) {
+      throw new AppError(404, 'NOT_FOUND', `${params.entityType} ${params.id} not found.`);
     }
 
     await recordAuditLog(db, {

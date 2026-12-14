@@ -1,5 +1,5 @@
 import type { DbClient } from '../db/adapter.ts';
-import { AppError, newId, nowIso } from './helpers.ts';
+import { newId, nowIso } from './helpers.ts';
 
 export interface JobRecord {
   job_id: string;
@@ -139,18 +139,5 @@ export async function listBackgroundJobs(db: DbClient, actorId?: string): Promis
     return db.all<JobRecord>('SELECT * FROM background_jobs WHERE actor_id = ? ORDER BY created_at DESC LIMIT 50', actorId);
   }
   return db.all<JobRecord>('SELECT * FROM background_jobs ORDER BY created_at DESC LIMIT 50');
-}
-
-export async function markJobRetried(db: DbClient, jobId: string) {
-  const job = await getBackgroundJob(db, jobId);
-  if (!job) throw new AppError(404, 'NOT_FOUND', 'Background job not found.');
-  if (job.status !== 'DEAD_LETTER' && job.status !== 'FAILED') {
-    throw new AppError(409, 'INVALID_STATE', 'Only FAILED or DEAD_LETTER jobs can be requeued.');
-  }
-  await db.run(
-    "UPDATE background_jobs SET status = 'QUEUED', attempts = 0, dead_lettered_at = NULL, error_summary = NULL, progress_pct = 0, progress_message = 'Manually requeued' WHERE job_id = ?",
-    jobId
-  );
-  return getBackgroundJob(db, jobId);
 }
 

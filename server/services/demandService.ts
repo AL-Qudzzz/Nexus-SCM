@@ -1,11 +1,156 @@
 import type { DbClient } from '../db/adapter.ts';
 import type { AuthUser } from './authService.ts';
-import { AppError, newId, nextDocNumber, nowIso } from './helpers.ts';
+import { AppError, isUniqueConstraintError, newId, nextDocNumber, nowIso } from './helpers.ts';
 import { createApprovalRequest, recordAuditLog, recordWorkflowEvent } from './workflowService.ts';
 import { enqueueBackgroundJob } from './workerService.ts';
 import { assertDemandPlanTransition, runBaselineForecast, type DemandPlanStatus } from '../domain/rules.ts';
 import { withTransaction } from '../db/connection.ts';
 import { assertDealerScope, assertRegionScope, isGlobalScope } from './scopePolicy.ts';
+
+export type SupplySourceMode = 'COMBINED' | 'OFFICIAL' | 'OPERATIONAL' | 'USER_INPUT';
+
+function buildSupplyProvenanceFilter(tableAlias: string, sourceMode: SupplySourceMode): string {
+  const t = tableAlias;
+  if (sourceMode === 'OFFICIAL') {
+    return `(${t}.data_status = 'REAL_PUBLIC' AND ${t}.is_synthetic = 0)`;
+  }
+  if (sourceMode === 'USER_INPUT') {
+    return `(${t}.data_status = 'SYNTHETIC' AND ${t}.is_synthetic = 1 AND (${t}.source_document_code = 'USER-INPUT' OR ${t}.source_sheet = 'MANUAL_CRUD'))`;
+  }
+  if (sourceMode === 'OPERATIONAL') {
+    return `(${t}.data_status = 'SYNTHETIC' AND ${t}.is_synthetic = 1 AND (
+      (${t}.source_document_code = 'USER-INPUT' OR ${t}.source_sheet = 'MANUAL_CRUD')
+      OR NOT EXISTS (
+        SELECT 1 FROM public_supply_facts u
+        WHERE u.measure_group = ${t}.measure_group
+          AND u.region_code = ${t}.region_code
+          AND u.scope_label = ${t}.scope_label
+          AND u.period_code = ${t}.period_code
+          AND u.period_grain = ${t}.period_grain
+          AND u.period_type = ${t}.period_type
+          AND u.data_status = 'SYNTHETIC' AND u.is_synthetic = 1
+          AND (u.source_document_code = 'USER-INPUT' OR u.source_sheet = 'MANUAL_CRUD')
+      )
+    ))`;
+  }
+  // COMBINED: REAL_PUBLIC > USER-INPUT/MANUAL_CRUD > DEMO-TOYOTA
+  return `((${t}.data_status = 'REAL_PUBLIC' AND ${t}.is_synthetic = 0)
+    OR (${t}.data_status = 'SYNTHETIC' AND ${t}.is_synthetic = 1 AND (${t}.source_document_code = 'USER-INPUT' OR ${t}.source_sheet = 'MANUAL_CRUD')
+      AND NOT EXISTS (
+        SELECT 1 FROM public_supply_facts verified
+        WHERE verified.measure_group = ${t}.measure_group
+          AND verified.region_code = ${t}.region_code
+          AND verified.scope_label = ${t}.scope_label
+          AND verified.period_code = ${t}.period_code
+          AND verified.period_grain = ${t}.period_grain
+          AND verified.period_type = ${t}.period_type
+          AND verified.data_status = 'REAL_PUBLIC' AND verified.is_synthetic = 0
+      ))
+    OR (${t}.data_status = 'SYNTHETIC' AND ${t}.is_synthetic = 1 AND ${t}.source_document_code <> 'USER-INPUT' AND ${t}.source_sheet <> 'MANUAL_CRUD'
+      AND NOT EXISTS (
+        SELECT 1 FROM public_supply_facts higher
+        WHERE higher.measure_group = ${t}.measure_group
+          AND higher.region_code = ${t}.region_code
+          AND higher.scope_label = ${t}.scope_label
+          AND higher.period_code = ${t}.period_code
+          AND higher.period_grain = ${t}.period_grain
+          AND higher.period_type = ${t}.period_type
+          AND ((higher.data_status = 'REAL_PUBLIC' AND higher.is_synthetic = 0)
+            OR (higher.data_status = 'SYNTHETIC' AND higher.is_synthetic = 1 AND (higher.source_document_code = 'USER-INPUT' OR higher.source_sheet = 'MANUAL_CRUD')))
+      )))`;
+}
+
+function enrichSupplyFactRow<T extends Record<string, unknown>>(row: T) {
+  const isUserInput = row.source_document_code === 'USER-INPUT' || row.source_sheet === 'MANUAL_CRUD';
+  const editable = Number(row.is_synthetic) === 1 && row.data_status !== 'REAL_PUBLIC';
+  return {
+    ...row,
+    is_user_input: isUserInput,
+    editable,
+  };
+}
+
+async function getOperationalMonthlyActivity(db: DbClient, regionCode?: string) {
+  const regionFilter = regionCode && regionCode !== 'GLOBAL';
+  const regionArgs = regionFilter ? [regionCode] : [];
+
+  const [prodRows, grnRows, dealerRows, podRows] = await Promise.all([
+    db.all<{ period_code: string; qty: number }>(
+      `SELECT substr(COALESCE(po.completed_at, po.created_at), 1, 7) as period_code,
+              COALESCE(SUM(po.completed_qty), 0) as qty
+       FROM production_orders po
+       JOIN factories f ON f.factory_id = po.factory_id
+       JOIN regions r ON r.region_id = f.region_id
+       WHERE po.status != 'CANCELLED' AND po.completed_qty > 0 ${regionFilter ? 'AND upper(r.region_code) = upper(?)' : ''}
+       GROUP BY substr(COALESCE(po.completed_at, po.created_at), 1, 7)`,
+      ...regionArgs
+    ),
+    db.all<{ period_code: string; qty: number }>(
+      `SELECT substr(gr.posted_at, 1, 7) as period_code,
+              COALESCE(SUM(gr.received_qty), 0) as qty
+       FROM goods_receipts gr
+       JOIN warehouses_demo w ON w.warehouse_id = gr.warehouse_id
+       JOIN regions r ON r.region_id = w.region_id
+       WHERE gr.source_type = 'PRODUCTION_COMPLETION' ${regionFilter ? 'AND upper(r.region_code) = upper(?)' : ''}
+       GROUP BY substr(gr.posted_at, 1, 7)`,
+      ...regionArgs
+    ),
+    db.all<{ period_code: string; qty: number }>(
+      `SELECT o.requested_period as period_code,
+              COALESCE(SUM(l.fulfilled_qty), 0) as qty
+       FROM dealer_order_lines l
+       JOIN dealer_orders_demo o ON o.dealer_order_id = l.dealer_order_id
+       JOIN regions r ON r.region_id = o.region_id
+       WHERE o.status != 'CANCELLED' AND l.fulfilled_qty > 0 ${regionFilter ? 'AND upper(r.region_code) = upper(?)' : ''}
+       GROUP BY o.requested_period`,
+      ...regionArgs
+    ),
+    db.all<{ period_code: string; qty: number }>(
+      `SELECT substr(pod.delivered_at, 1, 7) as period_code,
+              COALESCE(SUM(pod.accepted_qty), 0) as qty
+       FROM proof_of_delivery pod
+       JOIN shipments_demo s ON s.shipment_id = pod.shipment_id
+       JOIN dealers_demo d ON d.dealer_id = s.dealer_id
+       JOIN regions r ON r.region_id = d.region_id
+       WHERE pod.accepted_qty > 0 ${regionFilter ? 'AND upper(r.region_code) = upper(?)' : ''}
+       GROUP BY substr(pod.delivered_at, 1, 7)`,
+      ...regionArgs
+    ),
+  ]);
+
+  const map = new Map<
+    string,
+    {
+      period_code: string;
+      production_completed_qty: number;
+      fg_grn_qty: number;
+      dealer_fulfilled_qty: number;
+      pod_accepted_qty: number;
+    }
+  >();
+
+  const ensure = (periodCode: string) => {
+    let entry = map.get(periodCode);
+    if (!entry) {
+      entry = {
+        period_code: periodCode,
+        production_completed_qty: 0,
+        fg_grn_qty: 0,
+        dealer_fulfilled_qty: 0,
+        pod_accepted_qty: 0,
+      };
+      map.set(periodCode, entry);
+    }
+    return entry;
+  };
+
+  for (const r of prodRows) if (r.period_code) ensure(r.period_code).production_completed_qty += Number(r.qty ?? 0);
+  for (const r of grnRows) if (r.period_code) ensure(r.period_code).fg_grn_qty += Number(r.qty ?? 0);
+  for (const r of dealerRows) if (r.period_code) ensure(r.period_code).dealer_fulfilled_qty += Number(r.qty ?? 0);
+  for (const r of podRows) if (r.period_code) ensure(r.period_code).pod_accepted_qty += Number(r.qty ?? 0);
+
+  return Array.from(map.values()).sort((a, b) => a.period_code.localeCompare(b.period_code));
+}
 
 export async function listSalesFacts(
   db: DbClient,
@@ -16,10 +161,15 @@ export async function listSalesFacts(
     from?: string;
     to?: string;
     snapshotCode?: string;
+    scope?: 'REGIONAL' | 'DETAIL';
+    sourceMode?: SupplySourceMode;
   }
 ) {
-  const where: string[] = ["data_status = 'REAL_PUBLIC'", 'is_synthetic = 0'];
+  const sourceMode: SupplySourceMode = filters.sourceMode ?? 'COMBINED';
+  const where: string[] = [buildSupplyProvenanceFilter('public_supply_facts', sourceMode)];
   const params: (string | number)[] = [];
+  if (filters.scope === 'DETAIL') where.push("substr(scope_label, 1, 7) = 'DETAIL_'");
+  else where.push('scope_label = region_code');
   if (filters.measureGroup) {
     where.push('measure_group = ?');
     params.push(filters.measureGroup);
@@ -44,18 +194,283 @@ export async function listSalesFacts(
     where.push('period_code <= ?');
     params.push(filters.to);
   }
-  const rows = await db.all(
+  const rawRows = await db.all<Record<string, unknown>>(
     `SELECT * FROM public_supply_facts WHERE ${where.join(' AND ')} ORDER BY period_grain ASC, period_code ASC, region_code ASC`,
     ...params
   );
+  const rows = rawRows.map(enrichSupplyFactRow);
 
-  const regionMappings = await db.all('SELECT * FROM region_mapping_versions ORDER BY effective_from ASC');
-  return { rows, regionMappings };
+  const [regionMappings, operationalActivity] = await Promise.all([
+    db.all('SELECT * FROM region_mapping_versions ORDER BY effective_from ASC'),
+    getOperationalMonthlyActivity(db, filters.regionCode),
+  ]);
+  const dataStatuses = [...new Set(rows.map((row) => String(row.data_status)))];
+  return {
+    rows,
+    regionMappings,
+    dataStatus: dataStatuses.length === 1 ? dataStatuses[0] : 'SYNTHETIC',
+    hasMixedProvenance: dataStatuses.length > 1,
+    sourceMode,
+    operationalActivity,
+  };
 }
 
-export async function getRegionalAnalysis(db: DbClient, params: { measureGroup?: string; periodGrain?: string }) {
+export async function createSupplyFact(
+  db: DbClient,
+  params: {
+    measureGroup: 'SALES' | 'LEXUS_SALES' | 'ELECTRIFIED_SALES' | 'PRODUCTION' | 'EXPORTS';
+    regionCode: string;
+    periodCode: string;
+    periodGrain?: 'ANNUAL' | 'MONTHLY';
+    value: number;
+    yoyRate?: number | null;
+    countryName?: string | null;
+    unit?: string;
+    notes?: string;
+    actor: AuthUser;
+    requestId: string;
+  }
+) {
+  const regionCode = params.regionCode.trim().toUpperCase();
+  const periodCode = params.periodCode.trim();
+  const inferredGrain = /^\d{4}-\d{2}$/.test(periodCode) ? 'MONTHLY' : /^\d{4}$/.test(periodCode) ? 'ANNUAL' : null;
+  if (!inferredGrain) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'periodCode must be YYYY-MM (monthly) or YYYY (annual).');
+  }
+  if (params.periodGrain && params.periodGrain !== inferredGrain) {
+    throw new AppError(400, 'VALIDATION_ERROR', `periodGrain (${params.periodGrain}) does not match periodCode (${periodCode}).`);
+  }
+  if (!Number.isFinite(params.value) || params.value < 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Value must be a non-negative number.');
+  }
+  await assertRegionScope(db, params.actor, regionCode, 'supply fact');
+
+  const periodStart = inferredGrain === 'MONTHLY' ? `${periodCode}-01` : `${periodCode}-01-01`;
+  const yearNum = Number(periodCode.slice(0, 4));
+  const regionMappingVersion = yearNum <= 2021 ? 'PRE_2022_01' : 'POST_2022_01';
+  const unit = params.unit?.trim() || 'vehicles';
+  const sourceRowRef = params.notes?.trim() ? params.notes.trim().slice(0, 160) : `CRUD:${params.actor.email}`;
+  const factId = newId('FACT');
+  const now = nowIso();
+
+  return withTransaction(db, async () => {
+    try {
+      await db.run(
+        `INSERT INTO public_supply_facts (
+           fact_id, measure_group, scope_label, region_code, country_name, period_code, period_start,
+           period_grain, period_type, value, yoy_rate, unit, region_mapping_version,
+           source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTUAL', ?, ?, ?, ?, 'USER-INPUT', 'MANUAL_CRUD', ?, NULL, 'SYNTHETIC', 1)`,
+        factId,
+        params.measureGroup,
+        regionCode,
+        regionCode,
+        params.countryName?.trim() || null,
+        periodCode,
+        periodStart,
+        inferredGrain,
+        params.value,
+        params.yoyRate ?? null,
+        unit,
+        regionMappingVersion,
+        sourceRowRef
+      );
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new AppError(
+          409,
+          'DUPLICATE_SUPPLY_FACT',
+          `An operational entry already exists for ${params.measureGroup} / ${regionCode} / ${periodCode}. Update the existing row instead.`
+        );
+      }
+      throw err;
+    }
+
+    await db.run(
+      `INSERT INTO data_lineage (
+         lineage_id, entity_type, entity_id, source_document_id, source_document_code, source_file,
+         source_sheet_or_page, source_row_reference, source_period, period_grain, period_type, unit,
+         import_batch_id, region_mapping_version, data_status, is_synthetic, created_by, created_at
+       ) VALUES (?, 'PUBLIC_SUPPLY_FACT', ?, 'DOC-USER-INPUT-SUPPLY', 'USER-INPUT', 'operational-crud', 'MANUAL_CRUD', ?, ?, ?, 'ACTUAL', ?, NULL, ?, 'SYNTHETIC', 1, ?, ?)`,
+      newId('LIN'),
+      factId,
+      sourceRowRef,
+      periodCode,
+      inferredGrain,
+      unit,
+      regionMappingVersion,
+      params.actor.userId,
+      now
+    );
+
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'SUPPLY_FACT_CREATED',
+      entityType: 'PUBLIC_SUPPLY_FACT',
+      entityId: factId,
+      after: { measureGroup: params.measureGroup, regionCode, periodCode, periodGrain: inferredGrain, value: params.value, yoyRate: params.yoyRate ?? null },
+      reason: params.notes,
+      requestId: params.requestId,
+    });
+
+    const created = await db.get<Record<string, unknown>>('SELECT * FROM public_supply_facts WHERE fact_id = ?', factId);
+    return created ? enrichSupplyFactRow(created) : created;
+  });
+}
+
+export async function updateSupplyFact(
+  db: DbClient,
+  params: {
+    factId: string;
+    measureGroup?: 'SALES' | 'LEXUS_SALES' | 'ELECTRIFIED_SALES' | 'PRODUCTION' | 'EXPORTS';
+    regionCode?: string;
+    periodCode?: string;
+    periodGrain?: 'ANNUAL' | 'MONTHLY';
+    value?: number;
+    yoyRate?: number | null;
+    countryName?: string | null;
+    unit?: string;
+    notes?: string;
+    actor: AuthUser;
+    requestId: string;
+  }
+) {
+  return withTransaction(db, async () => {
+    const existing = await db.get<{
+      fact_id: string;
+      measure_group: string;
+      scope_label: string;
+      region_code: string;
+      country_name: string | null;
+      period_code: string;
+      period_grain: 'ANNUAL' | 'MONTHLY';
+      value: number | null;
+      yoy_rate: number | null;
+      unit: string;
+      source_row_ref: string;
+      data_status: string;
+      is_synthetic: number;
+    }>('SELECT * FROM public_supply_facts WHERE fact_id = ?', params.factId);
+    if (!existing) throw new AppError(404, 'NOT_FOUND', 'Supply fact record not found.');
+    if (existing.data_status === 'REAL_PUBLIC' || Number(existing.is_synthetic) === 0) {
+      throw new AppError(
+        403,
+        'OFFICIAL_RECORD_PROTECTED',
+        'Official imported Toyota disclosure records cannot be modified directly. Create an operational entry instead.'
+      );
+    }
+
+    const nextMeasure = params.measureGroup ?? existing.measure_group;
+    const nextRegion = params.regionCode ? params.regionCode.trim().toUpperCase() : existing.region_code;
+    const nextPeriod = params.periodCode ? params.periodCode.trim() : existing.period_code;
+    const inferredGrain = /^\d{4}-\d{2}$/.test(nextPeriod) ? 'MONTHLY' : /^\d{4}$/.test(nextPeriod) ? 'ANNUAL' : null;
+    if (!inferredGrain) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'periodCode must be YYYY-MM (monthly) or YYYY (annual).');
+    }
+    if (params.periodGrain && params.periodGrain !== inferredGrain) {
+      throw new AppError(400, 'VALIDATION_ERROR', `periodGrain (${params.periodGrain}) does not match periodCode (${nextPeriod}).`);
+    }
+    const nextValue = params.value !== undefined ? Number(params.value) : Number(existing.value ?? 0);
+    if (!Number.isFinite(nextValue) || nextValue < 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Value must be a non-negative number.');
+    }
+
+    await assertRegionScope(db, params.actor, existing.region_code, 'supply fact');
+    await assertRegionScope(db, params.actor, nextRegion, 'supply fact');
+
+    const periodStart = inferredGrain === 'MONTHLY' ? `${nextPeriod}-01` : `${nextPeriod}-01-01`;
+    const regionMappingVersion = Number(nextPeriod.slice(0, 4)) <= 2021 ? 'PRE_2022_01' : 'POST_2022_01';
+    const nextScopeLabel = existing.scope_label === existing.region_code ? nextRegion : existing.scope_label;
+    const nextRowRef = params.notes !== undefined ? params.notes.trim().slice(0, 160) || `CRUD:${params.actor.email}` : existing.source_row_ref;
+
+    try {
+      await db.run(
+        `UPDATE public_supply_facts
+         SET measure_group = ?, scope_label = ?, region_code = ?, country_name = ?,
+             period_code = ?, period_start = ?, period_grain = ?, value = ?, yoy_rate = ?,
+             unit = ?, region_mapping_version = ?, source_sheet = 'MANUAL_CRUD', source_row_ref = ?
+         WHERE fact_id = ?`,
+        nextMeasure,
+        nextScopeLabel,
+        nextRegion,
+        params.countryName !== undefined ? params.countryName?.trim() || null : existing.country_name,
+        nextPeriod,
+        periodStart,
+        inferredGrain,
+        nextValue,
+        params.yoyRate !== undefined ? params.yoyRate : existing.yoy_rate,
+        params.unit?.trim() || existing.unit,
+        regionMappingVersion,
+        nextRowRef,
+        existing.fact_id
+      );
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new AppError(409, 'DUPLICATE_SUPPLY_FACT', 'Another record with this measure, region, and period already exists.');
+      }
+      throw err;
+    }
+
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'SUPPLY_FACT_UPDATED',
+      entityType: 'PUBLIC_SUPPLY_FACT',
+      entityId: existing.fact_id,
+      before: { periodCode: existing.period_code, value: existing.value, yoyRate: existing.yoy_rate },
+      after: { periodCode: nextPeriod, value: nextValue, yoyRate: params.yoyRate !== undefined ? params.yoyRate : existing.yoy_rate },
+      reason: params.notes,
+      requestId: params.requestId,
+    });
+
+    const updated = await db.get<Record<string, unknown>>('SELECT * FROM public_supply_facts WHERE fact_id = ?', existing.fact_id);
+    return updated ? enrichSupplyFactRow(updated) : updated;
+  });
+}
+
+export async function deleteSupplyFact(
+  db: DbClient,
+  params: { factId: string; actor: AuthUser; requestId: string }
+) {
+  return withTransaction(db, async () => {
+    const existing = await db.get<{
+      fact_id: string;
+      measure_group: string;
+      region_code: string;
+      period_code: string;
+      value: number | null;
+      data_status: string;
+      is_synthetic: number;
+    }>('SELECT fact_id, measure_group, region_code, period_code, value, data_status, is_synthetic FROM public_supply_facts WHERE fact_id = ?', params.factId);
+    if (!existing) throw new AppError(404, 'NOT_FOUND', 'Supply fact record not found.');
+    if (existing.data_status === 'REAL_PUBLIC' || Number(existing.is_synthetic) === 0) {
+      throw new AppError(403, 'OFFICIAL_RECORD_PROTECTED', 'Official imported Toyota disclosure records cannot be deleted.');
+    }
+    await assertRegionScope(db, params.actor, existing.region_code, 'supply fact');
+
+    await db.run('DELETE FROM public_supply_facts WHERE fact_id = ?', existing.fact_id);
+    await recordAuditLog(db, {
+      actorId: params.actor.userId,
+      actorEmail: params.actor.email,
+      action: 'SUPPLY_FACT_DELETED',
+      entityType: 'PUBLIC_SUPPLY_FACT',
+      entityId: existing.fact_id,
+      before: existing,
+      requestId: params.requestId,
+    });
+
+    return { deleted: true, fact_id: existing.fact_id };
+  });
+}
+
+export async function getRegionalAnalysis(
+  db: DbClient,
+  params: { measureGroup?: string; periodGrain?: string; sourceMode?: SupplySourceMode }
+) {
   const measure = params.measureGroup || 'SALES';
   const grain = params.periodGrain || 'MONTHLY';
+  const sourceMode: SupplySourceMode = params.sourceMode ?? 'COMBINED';
   const rows = await db.all<{
     region_code: string;
     period_code: string;
@@ -63,17 +478,19 @@ export async function getRegionalAnalysis(db: DbClient, params: { measureGroup?:
     yoy_rate: number | null;
     region_mapping_version: string;
     source_document_code: string;
+    data_status: 'REAL_PUBLIC' | 'SYNTHETIC';
   }>(
-    `SELECT region_code, period_code, value, yoy_rate, region_mapping_version, source_document_code
-     FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = ? AND period_grain = ?
-     ORDER BY period_code ASC`,
+    `SELECT p.region_code, p.period_code, p.value, p.yoy_rate, p.region_mapping_version, p.source_document_code, p.data_status
+     FROM public_supply_facts p
+     WHERE p.scope_label = p.region_code AND p.measure_group = ? AND p.period_grain = ? AND ${buildSupplyProvenanceFilter('p', sourceMode)}
+     ORDER BY p.period_code ASC`,
     measure,
     grain
   );
 
-  const periods = [...new Set(rows.map((r) => r.period_code))].sort();
-  const latestPeriod = periods[periods.length - 1] || null;
+  const allPeriods = [...new Set(rows.map((r) => r.period_code))].sort();
+  const regionalPeriods = [...new Set(rows.filter((r) => r.region_code !== 'GLOBAL').map((r) => r.period_code))].sort();
+  const latestPeriod = regionalPeriods[regionalPeriods.length - 1] || allPeriods[allPeriods.length - 1] || null;
   const latestRows = latestPeriod ? rows.filter((r) => r.period_code === latestPeriod) : [];
   const globalVal = Number(latestRows.find((r) => r.region_code === 'GLOBAL')?.value ?? 0);
 
@@ -86,7 +503,7 @@ export async function getRegionalAnalysis(db: DbClient, params: { measureGroup?:
       yoyRate: r.yoy_rate !== null ? Number(r.yoy_rate) : null,
       sharePct: globalVal > 0 ? Number(((Number(r.value) / globalVal) * 100).toFixed(1)) : null,
       mappingVersion: r.region_mapping_version,
-      dataStatus: 'REAL_PUBLIC',
+      dataStatus: r.data_status,
     }));
 
   const mappingNote =
@@ -94,7 +511,19 @@ export async function getRegionalAnalysis(db: DbClient, params: { measureGroup?:
       ? 'Annual series 2017-2021 uses PRE_2022_01 region mapping; 2022+ uses POST_2022_01 reclassification.'
       : 'Monthly series 2024-01+ uses consistent POST_2022_01 statistical region mapping.';
 
-  return { measureGroup: measure, periodGrain: grain, latestPeriod, globalTotal: globalVal, regionalSummary, series: rows, mappingNote };
+  const dataStatuses = [...new Set(rows.map((row) => row.data_status))];
+  const dataStatus = dataStatuses.length === 1 ? dataStatuses[0] : 'SYNTHETIC';
+  return {
+    measureGroup: measure,
+    periodGrain: grain,
+    latestPeriod,
+    globalTotal: globalVal,
+    regionalSummary,
+    series: rows,
+    mappingNote,
+    dataStatus,
+    hasMixedProvenance: dataStatuses.length > 1,
+  };
 }
 
 export async function listForecasts(db: DbClient) {
@@ -127,22 +556,53 @@ export async function runForecastJob(
     horizon: number;
     method: 'SEASONAL_NAIVE' | 'MOVING_AVERAGE';
     windowSize?: number;
+    sourceMode?: 'AUTO' | 'OFFICIAL' | 'OPERATIONAL' | 'COMBINED';
     actor: AuthUser;
     requestId: string;
     runSync?: boolean;
   }
 ) {
-  const observations = await db.all<{ periodCode: string; periodGrain: 'ANNUAL' | 'MONTHLY'; value: number | null }>(
-    `SELECT period_code as "periodCode", period_grain as "periodGrain", value
-     FROM public_supply_facts
-     WHERE data_status = 'REAL_PUBLIC' AND measure_group = ? AND region_code = ? AND period_grain = 'MONTHLY'
-     ORDER BY period_code ASC`,
-    params.metricGroup,
-    params.regionCode
-  );
+  const mode = params.sourceMode ?? 'AUTO';
+  type ObsRow = {
+    periodCode: string;
+    periodGrain: 'ANNUAL' | 'MONTHLY';
+    value: number | null;
+    sourceDocumentCode: string;
+  };
+
+  const loadByMode = async (supplyMode: SupplySourceMode): Promise<ObsRow[]> =>
+    db.all<ObsRow>(
+      `SELECT p.period_code as "periodCode", p.period_grain as "periodGrain", p.value, p.source_document_code as "sourceDocumentCode"
+       FROM public_supply_facts p
+       WHERE ${buildSupplyProvenanceFilter('p', supplyMode)}
+         AND p.scope_label = p.region_code AND p.measure_group = ? AND p.region_code = ? AND p.period_grain = 'MONTHLY'
+       ORDER BY p.period_code ASC`,
+      params.metricGroup,
+      params.regionCode
+    );
+
+  let observations: ObsRow[] = [];
+  if (mode === 'OFFICIAL') {
+    observations = await loadByMode('OFFICIAL');
+  } else if (mode === 'OPERATIONAL') {
+    observations = await loadByMode('OPERATIONAL');
+  } else if (mode === 'COMBINED') {
+    observations = await loadByMode('COMBINED');
+  } else {
+    const verified = await loadByMode('OFFICIAL');
+    observations = verified.length ? verified : await loadByMode('OPERATIONAL');
+  }
+
+  const distinctSources = [...new Set(observations.map((o) => o.sourceDocumentCode))];
+  const sourceDataVersion =
+    distinctSources.length === 1
+      ? distinctSources[0]
+      : distinctSources.includes('USER-INPUT')
+        ? distinctSources.join('+')
+        : distinctSources[0] ?? 'DEMO-TOYOTA';
 
   if (observations.length === 0) {
-    throw new AppError(400, 'NO_SERIES_DATA', `No monthly actual observations found for ${params.metricGroup} / ${params.regionCode}.`);
+    throw new AppError(400, 'NO_SERIES_DATA', `No monthly actual or operational observations found for ${params.metricGroup} / ${params.regionCode}.`);
   }
 
   let previewOutput;
@@ -174,7 +634,7 @@ export async function runForecastJob(
 
         await db.run(
           `INSERT INTO forecast_runs (forecast_run_id, run_number, metric_group, region_code, input_start, input_end, horizon, frequency, method, window_size, wape, bias, evaluation_note, source_data_version, status, generated_by, generated_at, data_status, is_synthetic)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'MONTHLY', ?, ?, ?, ?, ?, 'TS202609', 'GENERATED', ?, ?, 'SYNTHETIC', 1)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'MONTHLY', ?, ?, ?, ?, ?, ?, 'GENERATED', ?, ?, 'SYNTHETIC', 1)`,
           forecastRunId,
           runNumber,
           params.metricGroup,
@@ -186,7 +646,8 @@ export async function runForecastJob(
           params.windowSize ?? null,
           previewOutput.wape,
           previewOutput.bias,
-          previewOutput.evaluationNote,
+          `${previewOutput.evaluationNote} Input source: ${sourceDataVersion}.`,
+          sourceDataVersion,
           params.actor.userId,
           now
         );
