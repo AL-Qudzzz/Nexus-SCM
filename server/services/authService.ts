@@ -21,6 +21,8 @@ export interface AuthUser {
 export const SESSION_COOKIE_NAME = 'scm_nexus_session';
 const SESSION_TTL_HOURS = 12;
 const MAX_LOGIN_ATTEMPTS = 5;
+const MAX_IP_LOGIN_ATTEMPTS = 20;
+const RATE_LIMIT_WINDOW_MS = 15 * 60_000;
 const LOCK_MINUTES = 5;
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -52,14 +54,17 @@ export function extractSessionToken(req: Request): { token: string | null; viaCo
 export function setSessionCookie(res: Response, token: string): void {
   const isProd = process.env.NODE_ENV === 'production';
   const isSecureReq = Boolean(res.req?.secure || res.req?.headers['x-forwarded-proto'] === 'https');
+  const useCrossSite = process.env.CROSS_SITE_COOKIES === 'true';
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     `Max-Age=${SESSION_TTL_HOURS * 3600}`,
   ];
-  if (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true') {
+  if (useCrossSite && (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true')) {
     parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else if (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true') {
+    parts.push('SameSite=Lax', 'Secure');
   } else {
     parts.push('SameSite=Lax');
   }
@@ -69,9 +74,12 @@ export function setSessionCookie(res: Response, token: string): void {
 export function clearSessionCookie(res: Response): void {
   const isProd = process.env.NODE_ENV === 'production';
   const isSecureReq = Boolean(res.req?.secure || res.req?.headers['x-forwarded-proto'] === 'https');
+  const useCrossSite = process.env.CROSS_SITE_COOKIES === 'true';
   const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
-  if (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true') {
+  if (useCrossSite && (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true')) {
     parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else if (isProd || isSecureReq || process.env.FORCE_SECURE_COOKIES === 'true') {
+    parts.push('SameSite=Lax', 'Secure');
   } else {
     parts.push('SameSite=Lax');
   }
@@ -142,14 +150,54 @@ export async function loginUser(
   }
 
   const limitKey = `${emailNorm}|${params.ipOrKey}`;
-  const rl = await db.get<{ attempts: number; window_start: string; locked_until: string | null }>(
-    'SELECT attempts, window_start, locked_until FROM login_rate_limits WHERE key = ?',
-    limitKey
-  );
+  const ipLimitKey = `IP|${params.ipOrKey}`;
+  const nowMs = Date.now();
 
-  if (rl?.locked_until && new Date(rl.locked_until).getTime() > Date.now()) {
+  const [rl, ipRl] = await Promise.all([
+    db.get<{ attempts: number; window_start: string; locked_until: string | null }>(
+      'SELECT attempts, window_start, locked_until FROM login_rate_limits WHERE key = ?',
+      limitKey
+    ),
+    db.get<{ attempts: number; window_start: string; locked_until: string | null }>(
+      'SELECT attempts, window_start, locked_until FROM login_rate_limits WHERE key = ?',
+      ipLimitKey
+    ),
+  ]);
+
+  if (
+    (rl?.locked_until && new Date(rl.locked_until).getTime() > nowMs) ||
+    (ipRl?.locked_until && new Date(ipRl.locked_until).getTime() > nowMs)
+  ) {
     throw new AppError(429, 'RATE_LIMITED', 'Too many failed login attempts. Please wait a few minutes and try again.');
   }
+
+  const recordFailedRateLimit = async (
+    key: string,
+    existing: { attempts: number; window_start: string; locked_until: string | null } | undefined,
+    maxAttempts: number
+  ) => {
+    const windowExpired =
+      !existing ||
+      !existing.window_start ||
+      nowMs - new Date(existing.window_start).getTime() > RATE_LIMIT_WINDOW_MS ||
+      (existing.locked_until !== null && new Date(existing.locked_until).getTime() <= nowMs);
+    const nextAttempts = windowExpired ? 1 : Number(existing.attempts ?? 0) + 1;
+    const nextWindowStart = windowExpired ? nowIso() : existing.window_start;
+    const lockedUntil =
+      nextAttempts >= maxAttempts ? new Date(nowMs + LOCK_MINUTES * 60_000).toISOString() : null;
+    await db.run(
+      `INSERT INTO login_rate_limits (key, attempts, window_start, locked_until)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET attempts = ?, window_start = ?, locked_until = ?`,
+      key,
+      nextAttempts,
+      nextWindowStart,
+      lockedUntil,
+      nextAttempts,
+      nextWindowStart,
+      lockedUntil
+    );
+  };
 
   const userRow = await db.get<{
     user_id: string;
@@ -172,23 +220,12 @@ export async function loginUser(
     emailNorm
   );
 
-  const passwordValid = userRow ? verifyPassword(params.password, userRow.password_hash) : false;
+  const isProductionDemoAccount = process.env.NODE_ENV === 'production' && emailNorm.endsWith('@scmnexus.demo');
+  const passwordValid = userRow && !isProductionDemoAccount ? verifyPassword(params.password, userRow.password_hash) : false;
 
   if (!userRow || !passwordValid || userRow.status !== 'ACTIVE' || Number(userRow.role_active) !== 1) {
-    const nextAttempts = Number(rl?.attempts ?? 0) + 1;
-    const lockedUntil =
-      nextAttempts >= MAX_LOGIN_ATTEMPTS ? new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString() : null;
-    await db.run(
-      `INSERT INTO login_rate_limits (key, attempts, window_start, locked_until)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET attempts = ?, locked_until = ?`,
-      limitKey,
-      nextAttempts,
-      nowIso(),
-      lockedUntil,
-      nextAttempts,
-      lockedUntil
-    );
+    await recordFailedRateLimit(limitKey, rl, MAX_LOGIN_ATTEMPTS);
+    await recordFailedRateLimit(ipLimitKey, ipRl, MAX_IP_LOGIN_ATTEMPTS);
 
     await db.run(
       `INSERT INTO audit_logs (audit_id, actor_id, actor_email, action, entity_type, entity_id, before_json, after_json, reason, request_id, correlation_id, occurred_at)
@@ -261,11 +298,11 @@ export async function logoutSession(
   });
 }
 
-export async function createPasswordResetRequest(
+async function issuePasswordResetToken(
   db: DbClient,
   email: string,
   requestId: string
-): Promise<{ accepted: true; devResetToken?: string }> {
+): Promise<{ issued: boolean; email: string; rawToken?: string }> {
   const emailNorm = email.trim().toLowerCase();
   const user = await db.get<{ user_id: string; email: string; status: string }>(
     'SELECT user_id, email, status FROM users WHERE lower(email) = ?',
@@ -273,7 +310,7 @@ export async function createPasswordResetRequest(
   );
 
   if (!user || user.status !== 'ACTIVE') {
-    return { accepted: true };
+    return { issued: false, email: emailNorm };
   }
 
   const rawToken = crypto.randomBytes(24).toString('hex');
@@ -303,22 +340,47 @@ export async function createPasswordResetRequest(
     );
   });
 
+  return { issued: true, email: user.email, rawToken };
+}
+
+export async function createPasswordResetRequest(
+  db: DbClient,
+  email: string,
+  requestId: string
+): Promise<{ accepted: true; devResetToken?: string }> {
+  const issued = await issuePasswordResetToken(db, email, requestId);
+  if (!issued.issued || !issued.rawToken) {
+    return { accepted: true };
+  }
   const exposeDevToken = process.env.NODE_ENV !== 'production';
-  return exposeDevToken ? { accepted: true, devResetToken: rawToken } : { accepted: true };
+  return exposeDevToken ? { accepted: true, devResetToken: issued.rawToken } : { accepted: true };
 }
 
 export async function dispatchPasswordResetWithEmail(
   db: DbClient,
   email: string,
-  requestId: string
-): Promise<{ accepted: true; devResetToken?: string; emailTransport: 'SMTP' | 'DEV_FALLBACK' }> {
-  const res = await createPasswordResetRequest(db, email, requestId);
-  if (res.devResetToken) {
-    const { sendPasswordResetEmail } = await import('./emailService.ts');
-    const mailResult = await sendPasswordResetEmail({ to: email.trim().toLowerCase(), resetToken: res.devResetToken });
-    return { ...res, emailTransport: mailResult.transport };
+  requestId: string,
+  options?: {
+    appUrl?: string;
+    sendEmailFn?: (params: { to: string; resetToken: string; appUrl?: string }) => Promise<{ sent: boolean; transport: 'SMTP' | 'DEV_FALLBACK'; messageId?: string }>;
   }
-  return { accepted: true, emailTransport: 'DEV_FALLBACK' };
+): Promise<{ accepted: true; devResetToken?: string; emailTransport: 'SMTP' | 'DEV_FALLBACK' }> {
+  const issued = await issuePasswordResetToken(db, email, requestId);
+  if (!issued.issued || !issued.rawToken) {
+    return { accepted: true, emailTransport: 'DEV_FALLBACK' };
+  }
+
+  const mailer = options?.sendEmailFn ?? (await import('./emailService.ts')).sendPasswordResetEmail;
+  const mailResult = await mailer({
+    to: issued.email,
+    resetToken: issued.rawToken,
+    appUrl: options?.appUrl,
+  });
+
+  const exposeDevToken = process.env.NODE_ENV !== 'production';
+  return exposeDevToken
+    ? { accepted: true, devResetToken: issued.rawToken, emailTransport: mailResult.transport }
+    : { accepted: true, emailTransport: mailResult.transport };
 }
 
 export async function completePasswordReset(
@@ -490,11 +552,17 @@ export function buildAuthMiddleware(db: DbClient) {
 
     if (viaCookie && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       const origin = req.headers.origin;
+      const referer = req.headers.referer;
+      const sourceHeader = origin || referer;
       const host = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
-      if (origin && host) {
+      if (host) {
+        if (!sourceHeader) {
+          next(new AppError(403, 'ORIGIN_REQUIRED', 'Missing Origin or Referer header for cookie-authenticated mutation.'));
+          return;
+        }
         try {
-          const originHost = new URL(origin).host;
-          if (originHost !== host) {
+          const sourceHost = new URL(sourceHeader).host;
+          if (sourceHost !== host) {
             next(new AppError(403, 'ORIGIN_MISMATCH', 'Cross-origin cookie mutation blocked.'));
             return;
           }

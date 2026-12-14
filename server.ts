@@ -1,11 +1,9 @@
-import 'dotenv/config';
-import dotenv from 'dotenv';
+import './server/loadEnv.ts';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-dotenv.config({ path: '.env.local', override: false });
 import express from 'express';
 import { createPgDatabase, createSqliteDatabase, type DbClient } from './server/db/connection.ts';
 import { hasPostgresConfigured } from './server/db/pgPool.ts';
@@ -21,22 +19,52 @@ export async function createServerApp(options?: {
   const uploadDir = options?.uploadDir || process.env.UPLOAD_DIR || './data/uploads';
 
   let db: DbClient;
+  const requestedEngine = (process.env.DB_ENGINE || '').trim().toLowerCase();
+  if (requestedEngine && !['sqlite', 'postgres', 'postgresql'].includes(requestedEngine)) {
+    throw new Error(`Unsupported DB_ENGINE '${requestedEngine}'. Use 'sqlite' or 'postgres'.`);
+  }
+
   if (options?.useSqliteMemory) {
     db = createSqliteDatabase(':memory:');
-  } else if (!options?.dbPath && hasPostgresConfigured()) {
+  } else if (options?.dbPath) {
+    db = createSqliteDatabase(options.dbPath);
+  } else if (requestedEngine === 'sqlite') {
+    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_SQLITE_PRODUCTION !== 'true') {
+      throw new Error('SQLite is disabled in production unless ALLOW_SQLITE_PRODUCTION=true is explicitly set.');
+    }
+    db = createSqliteDatabase(process.env.DB_PATH || './data/scm_nexus.db');
+  } else if (hasPostgresConfigured()) {
     db = createPgDatabase();
+  } else if (requestedEngine === 'postgres' || requestedEngine === 'postgresql' || process.env.NODE_ENV === 'production') {
+    throw new Error('DATABASE_URL is required for the production PostgreSQL runtime.');
   } else {
-    const dbPath = options?.dbPath || process.env.DB_PATH || './data/scm_nexus.db';
-    db = createSqliteDatabase(dbPath);
+    db = createSqliteDatabase(process.env.DB_PATH || './data/scm_nexus.db');
   }
 
   await applyMigrations(db);
-  await seedDatabase(db);
+  await seedDatabase(db, {
+    production: process.env.NODE_ENV === 'production',
+    initialAdmin: {
+      email: process.env.INITIAL_ADMIN_EMAIL,
+      password: process.env.INITIAL_ADMIN_PASSWORD,
+      displayName: process.env.INITIAL_ADMIN_NAME,
+    },
+  });
 
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true }));
+
+  // Never serve internal documentation artifacts under /assets/aistudio
+  app.use('/assets/aistudio', (_req, res) => {
+    res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Resource not found.' } });
+  });
+
+  // Avoid noisy browser 404 logs for default favicon requests
+  app.get('/favicon.ico', (_req, res) => {
+    res.status(204).end();
+  });
 
   app.use('/api/v1', createApiRouter(db, uploadDir));
 
