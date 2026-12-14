@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+.git/
+.env
+.env.*
+!.env.example
+data/
+data toyota/
+*.db
+*.db-shm
+*.db-wal
+coverage/

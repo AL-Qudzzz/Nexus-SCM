@@ -7,8 +7,12 @@ coverage/
 .env*
 !.env.example
 
-# Local database
-# data/*.db*
+# Local runtime data, database files, and uploaded attachments
+# Contains mutable state and authentication records; keep out of Git and Docker
+data/
+
+# Local source workbooks (do not commit supplied project data)
+data toyota/
 
 # Non-essential docs & metadata for setup
 BUILD-STATUS.md

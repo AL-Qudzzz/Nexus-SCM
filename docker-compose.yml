@@ -3,17 +3,20 @@ services:
     build: .
     container_name: scm_nexus_app
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       PORT: 3000
-      NODE_ENV: production
+      NODE_ENV: development
+      DB_ENGINE: postgres
+      DATABASE_URL: postgresql://scm_nexus:${POSTGRES_PASSWORD:-scm_nexus_dev}@postgres:5432/scm_nexus
       APP_URL: http://localhost:3000
-      DB_PATH: /data/scm_nexus.db
       UPLOAD_DIR: /data/uploads
-      SESSION_SECRET: ${SESSION_SECRET:-change-this-in-production}
       SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-DemoPass2026!}
     volumes:
       - scm_nexus_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -29,12 +32,14 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scm_nexus_dev}
     volumes:
       - scm_nexus_pgdata:/var/lib/postgresql/data
-    profiles:
-      - external-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scm_nexus -d scm_nexus"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7-alpine
-    container_name: scm_nexus_redis
     profiles:
       - external-db
 

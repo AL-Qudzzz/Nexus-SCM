@@ -32,9 +32,13 @@ async function main() {
 
   const dbPath = process.env.DB_PATH || './data/scm_nexus.db';
   const db = createDatabase(dbPath);
-  const sqliteTarget = path.join(outDir, `scm-nexus-sqlite-backup-${stamp}.db`);
-  db.exec(`VACUUM INTO '${sqliteTarget.replace(/'/g, "''")}';`);
-  console.log(`[backup] SQLite snapshot written to ${sqliteTarget}`);
+  try {
+    const sqliteTarget = path.join(outDir, `scm-nexus-sqlite-backup-${stamp}.db`);
+    await db.exec(`VACUUM INTO '${sqliteTarget.replace(/'/g, "''")}';`);
+    console.log(`[backup] SQLite snapshot written to ${sqliteTarget}`);
+  } finally {
+    await db.close();
+  }
 }
 
 main().catch((err) => {
