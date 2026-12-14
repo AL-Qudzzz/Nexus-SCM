@@ -60,7 +60,7 @@ export async function apiFetch<T = any>(
     throw new ApiError(
       res.status,
       errObj?.code || 'HTTP_ERROR',
-      errObj?.message || `Request failed (${res.status})`,
+      errObj?.message || `Permintaan gagal (${res.status})`,
       errObj?.details
     );
   }
@@ -78,7 +78,7 @@ export async function apiDownload(path: string, filename: string): Promise<void>
     headers,
   });
   if (!res.ok) {
-    throw new ApiError(res.status, 'EXPORT_FAILED', 'Failed to download export file.');
+    throw new ApiError(res.status, 'EXPORT_FAILED', 'Gagal mengunduh berkas ekspor.');
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

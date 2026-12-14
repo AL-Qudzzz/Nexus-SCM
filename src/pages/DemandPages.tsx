@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -15,10 +15,11 @@ import {
   CheckCircle2,
   Edit3,
   GitBranch,
+  Lock,
   Play,
   Plus,
-  RotateCcw,
   Rocket,
+  RotateCcw,
   Send,
   Sparkles,
   Trash2,
@@ -26,129 +27,560 @@ import {
 } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api.ts';
 import { useAuth } from '../lib/authContext.tsx';
-import { formatDomainToken, formatStatusLabel } from '../lib/format.ts';
+import { formatDomainToken, formatNumber, formatStatusLabel } from '../lib/format.ts';
 import { Link, useRouter } from '../lib/router.tsx';
 import {
   AlertBanner,
   Button,
   Card,
+  EmptyState,
+  InfoTooltip,
   LoadingState,
   Modal,
   PageHeader,
+  ProvenanceBadge,
   StatusBadge,
 } from '../components/ui/Primitives.tsx';
-import { TraceabilityModal } from '../components/ui/EntityExtensions.tsx';
+import { ConfirmModal, TraceabilityModal } from '../components/ui/EntityExtensions.tsx';
+
+const FALLBACK_REGION_CODES = ['GLOBAL', 'JAPAN', 'OUTSIDE_JAPAN', 'NORTH_AMERICA', 'EUROPE', 'ASIA', 'CHINA'];
+
+function getCurrentMonthCode(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getCurrentDateIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function formatAxisCompact(v: number): string {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)} jt`;
+  if (v >= 1_000) return `${Math.round(v / 1_000)} rb`;
+  return String(v);
+}
 
 export function DemandSalesPage() {
+  const { hasPermission } = useAuth();
+  const canEditFacts = hasPermission('demand.write', 'data.write');
   const [measureGroup, setMeasureGroup] = useState('SALES');
   const [regionCode, setRegionCode] = useState('GLOBAL');
   const [periodGrain, setPeriodGrain] = useState<'MONTHLY' | 'ANNUAL'>('MONTHLY');
+  const [sourceMode, setSourceMode] = useState<'COMBINED' | 'OFFICIAL' | 'OPERATIONAL' | 'USER_INPUT'>('COMBINED');
   const [salesData, setSalesData] = useState<any>(null);
   const [regionalData, setRegionalData] = useState<any>(null);
+  const [master, setMaster] = useState<any>(null);
+  const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [factModalOpen, setFactModalOpen] = useState(false);
+  const [editingFact, setEditingFact] = useState<any>(null);
+  const [deletingFact, setDeletingFact] = useState<any>(null);
+  const [factForm, setFactForm] = useState({
+    measureGroup: 'SALES',
+    regionCode: 'GLOBAL',
+    periodGrain: 'MONTHLY' as 'MONTHLY' | 'ANNUAL',
+    periodCode: getCurrentMonthCode(),
+    value: '',
+    yoyRate: '',
+    notes: '',
+  });
 
   useEffect(() => {
-    apiFetch(`/demand/sales?measure_group=${measureGroup}&region_code=${regionCode}&period_grain=${periodGrain}`)
+    apiFetch('/master-data').then(setMaster).catch(() => {});
+  }, []);
+
+  const regionOptions = useMemo(() => {
+    const raw: any[] = master?.regions || [];
+    if (raw.length > 0) {
+      return raw.map((r) => ({
+        code: r.region_code as string,
+        label: formatDomainToken(r.region_code) || r.region_name,
+      }));
+    }
+    return FALLBACK_REGION_CODES.map((code) => ({ code, label: formatDomainToken(code) }));
+  }, [master]);
+
+  const loadData = useCallback(() => {
+    apiFetch(
+      `/demand/sales?measure_group=${encodeURIComponent(measureGroup)}&region_code=${encodeURIComponent(regionCode)}&period_grain=${periodGrain}&source_mode=${sourceMode}`
+    )
       .then(setSalesData)
-      .catch(() => {});
-    apiFetch(`/demand/regional-analysis?measure_group=${measureGroup}&period_grain=${periodGrain}`)
+      .catch((e) => setMsg({ tone: 'error', text: e instanceof ApiError ? e.message : 'Gagal memuat data penjualan.' }));
+    apiFetch(
+      `/demand/regional-analysis?measure_group=${encodeURIComponent(measureGroup)}&period_grain=${periodGrain}&source_mode=${sourceMode}`
+    )
       .then(setRegionalData)
       .catch(() => {});
-  }, [measureGroup, regionCode, periodGrain]);
+  }, [measureGroup, regionCode, periodGrain, sourceMode]);
 
-  if (!salesData) return <LoadingState />;
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const openCreateModal = () => {
+    setEditingFact(null);
+    setFactForm({
+      measureGroup,
+      regionCode,
+      periodGrain,
+      periodCode: periodGrain === 'ANNUAL' ? String(new Date().getFullYear()) : getCurrentMonthCode(),
+      value: '',
+      yoyRate: '',
+      notes: '',
+    });
+    setFactModalOpen(true);
+  };
+
+  const openEditModal = (row: any) => {
+    setEditingFact(row);
+    setFactForm({
+      measureGroup: row.measure_group || measureGroup,
+      regionCode: row.region_code || regionCode,
+      periodGrain: (row.period_grain || periodGrain) as 'MONTHLY' | 'ANNUAL',
+      periodCode: row.period_code || getCurrentMonthCode(),
+      value: row.value !== undefined && row.value !== null ? String(row.value) : '',
+      yoyRate: row.yoy_rate !== undefined && row.yoy_rate !== null ? String(row.yoy_rate) : '',
+      notes: row.notes || '',
+    });
+    setFactModalOpen(true);
+  };
+
+  const handleSaveFact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setSaving(true);
+    try {
+      const payload = {
+        measureGroup: factForm.measureGroup,
+        regionCode: factForm.regionCode,
+        periodGrain: factForm.periodGrain,
+        periodCode: factForm.periodCode.trim(),
+        value: Number(factForm.value),
+        yoyRate: factForm.yoyRate.trim() === '' ? null : Number(factForm.yoyRate),
+        notes: factForm.notes.trim() || undefined,
+      };
+      if (editingFact) {
+        await apiFetch(`/demand/sales-facts/${editingFact.fact_id}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        setMsg({ tone: 'success', text: `Data periode ${payload.periodCode} berhasil diperbarui.` });
+      } else {
+        await apiFetch('/demand/sales-facts', {
+          method: 'POST',
+          body: payload,
+        });
+        setMsg({ tone: 'success', text: `Data operasional periode ${payload.periodCode} berhasil ditambahkan.` });
+      }
+      setFactModalOpen(false);
+      setEditingFact(null);
+      loadData();
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menyimpan data penjualan.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteFact = async () => {
+    if (!deletingFact) return;
+    setMsg(null);
+    try {
+      await apiFetch(`/demand/sales-facts/${deletingFact.fact_id}`, { method: 'DELETE' });
+      setMsg({ tone: 'success', text: `Data periode ${deletingFact.period_code} berhasil dihapus.` });
+      setDeletingFact(null);
+      loadData();
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menghapus data.' });
+      setDeletingFact(null);
+    }
+  };
+
+  if (!salesData) return <LoadingState label="Memuat data penjualan..." />;
+
+  const rows: any[] = salesData.rows || [];
+  const operationalActivity: any[] = salesData.operationalActivity || [];
+  const pageProvenance = salesData.dataStatus ?? 'SYNTHETIC';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Demand & Sales Disclosures"
-        subtitle="Verified Toyota public sales, production, and export figures across monthly and annual reporting periods."
-        provenance="REAL_PUBLIC"
+        title="Data Penjualan & Permintaan"
+        provenance={pageProvenance}
+        help="Menampilkan seri historis bulanan/tahunan dari publikasi resmi maupun input CRUD operasional. Data resmi Toyota tidak dapat diubah langsung dan selalu dipisahkan secara provenance dari input pengguna."
+        actions={
+          canEditFacts && (
+            <Button variant="primary" size="sm" onClick={openCreateModal}>
+              <Plus className="w-3.5 h-3.5" /> Tambah Data
+            </Button>
+          )
+        }
       />
 
-      <Card title="Filter Historical Series">
-        <div className="flex flex-wrap items-center gap-4">
-          <div>
-            <label className="block text-xs font-semibold mb-1">Measure</label>
-            <select value={measureGroup} onChange={(e) => setMeasureGroup(e.target.value)} className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white">
-              <option value="SALES">Global / Regional Sales</option>
-              <option value="PRODUCTION">Vehicle Production</option>
-              <option value="EXPORTS">Japan Exports</option>
-              <option value="ELECTRIFIED_SALES">Electrified Sales</option>
-              <option value="LEXUS_SALES">Lexus Sales</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">Region</label>
-            <select value={regionCode} onChange={(e) => setRegionCode(e.target.value)} className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white">
-              <option value="GLOBAL">Global</option>
-              <option value="JAPAN">Japan</option>
-              <option value="OUTSIDE_JAPAN">Outside Japan</option>
-              <option value="NORTH_AMERICA">North America</option>
-              <option value="EUROPE">Europe</option>
-              <option value="ASIA">Asia</option>
-              <option value="CHINA">China</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">Reporting Period</label>
-            <div className="inline-flex rounded-lg border border-[#CBD5E1] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setPeriodGrain('MONTHLY')}
-                className={`px-3 py-1.5 text-xs font-medium cursor-pointer ${periodGrain === 'MONTHLY' ? 'bg-[#3979C9] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'}`}
-              >
-                Monthly (2024–Sep 2026)
-              </button>
-              <button
-                type="button"
-                onClick={() => setPeriodGrain('ANNUAL')}
-                className={`px-3 py-1.5 text-xs font-medium cursor-pointer ${periodGrain === 'ANNUAL' ? 'bg-[#3979C9] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'}`}
-              >
-                Annual (2017–2023)
-              </button>
-            </div>
+      {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
+
+      <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-wrap items-end gap-3.5">
+        <div>
+          <label className="block text-[11px] font-semibold text-[#475569] mb-1">Metrik</label>
+          <select
+            value={measureGroup}
+            onChange={(e) => setMeasureGroup(e.target.value)}
+            className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+          >
+            <option value="SALES">Penjualan</option>
+            <option value="PRODUCTION">Produksi</option>
+            <option value="EXPORTS">Ekspor dari Jepang</option>
+            <option value="ELECTRIFIED_SALES">Penjualan Kendaraan Listrik</option>
+            <option value="LEXUS_SALES">Penjualan Lexus</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-[#475569] mb-1">Wilayah</label>
+          <select
+            value={regionCode}
+            onChange={(e) => setRegionCode(e.target.value)}
+            className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+          >
+            {regionOptions.map((r) => (
+              <option key={r.code} value={r.code}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-[#475569] mb-1">Sumber Data</label>
+          <select
+            value={sourceMode}
+            onChange={(e) => setSourceMode(e.target.value as any)}
+            className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+          >
+            <option value="COMBINED">Gabungan (Prioritas Resmi)</option>
+            <option value="OFFICIAL">Publik Resmi</option>
+            <option value="OPERATIONAL">Operasional & Simulasi</option>
+            <option value="USER_INPUT">Input CRUD Pengguna</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-[#475569] mb-1">Periode</label>
+          <div className="inline-flex rounded-lg border border-[#CBD5E1] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setPeriodGrain('MONTHLY')}
+              className={`px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                periodGrain === 'MONTHLY' ? 'bg-[#3979C9] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'
+              }`}
+            >
+              Bulanan
+            </button>
+            <button
+              type="button"
+              onClick={() => setPeriodGrain('ANNUAL')}
+              className={`px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                periodGrain === 'ANNUAL' ? 'bg-[#3979C9] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'
+              }`}
+            >
+              Tahunan
+            </button>
           </div>
         </div>
-        {regionalData?.mappingNote && (
-          <p className="text-xs text-[#64748B] mt-3">
-            {regionalData.mappingNote.replace(/PRE_2022_01\s*\/\s*POST_2022_01|POST_2022_01|PRE_2022_01/g, 'post-2022')}
-          </p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <Card
+          title={`${formatDomainToken(measureGroup)} · ${formatDomainToken(regionCode)} (${formatDomainToken(periodGrain)})`}
+          provenance={pageProvenance}
+          help="Rentang grafik mengikuti data terpublikasi dan entri CRUD sesuai filter sumber yang dipilih."
+          className="lg:col-span-8"
+        >
+          {rows.length === 0 ? (
+            <EmptyState
+              title="Belum ada data pada filter ini"
+              description="Tambahkan data secara langsung melalui tombol Tambah Data atau ubah filter sumber."
+            />
+          ) : (
+            <div className="h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={rows}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis dataKey="period_code" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
+                  <Tooltip formatter={(val: any) => [formatNumber(Number(val)), 'Unit']} />
+                  <Bar dataKey="value" name="Unit" fill="#3979C9" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Card>
+
+        <Card
+          title="Pangsa Wilayah"
+          subtitle={regionalData?.latestPeriod ? `Periode ${regionalData.latestPeriod}` : undefined}
+          help="Klasifikasi regional mengikuti definisi pelaporan Toyota (terdapat pembaruan batas wilayah sejak 2022)."
+          provenance={regionalData?.dataStatus ?? 'SYNTHETIC'}
+          className="lg:col-span-4"
+        >
+          {(regionalData?.regionalSummary || []).length === 0 ? (
+            <EmptyState title="Belum ada ringkasan wilayah" />
+          ) : (
+            <div className="space-y-2">
+              {(regionalData?.regionalSummary || []).map((r: any) => (
+                <div
+                  key={r.regionCode}
+                  className="px-3 py-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs flex items-center justify-between"
+                >
+                  <div className="font-semibold text-[#0F172A]">{formatDomainToken(r.regionCode)}</div>
+                  <div className="text-right font-mono tabular-nums">
+                    <div className="font-bold text-[#0F172A]">{formatNumber(r.value)}</div>
+                    {r.sharePct !== null && <div className="text-[11px] text-[#3979C9]">{r.sharePct}%</div>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <Card
+        title={`Rincian Data (${rows.length})`}
+        help="Baris non-resmi (input CRUD / simulasi) dapat diubah atau dihapus langsung dan otomatis memperbarui grafik serta forecast."
+      >
+        {rows.length === 0 ? (
+          <EmptyState title="Tidak ada baris data" />
+        ) : (
+          <div className="overflow-x-auto max-h-80 overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0] sticky top-0">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">Periode</th>
+                  <th className="py-2.5 px-3 font-semibold">Wilayah</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Volume (unit)</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">YoY</th>
+                  <th className="py-2.5 px-3 font-semibold">Sumber</th>
+                  {canEditFacts && <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F6]">
+                {[...rows].reverse().map((row: any) => {
+                  const isOfficial = row.data_status === 'REAL_PUBLIC' || row.editable === false;
+                  return (
+                    <tr key={row.fact_id || `${row.period_code}-${row.region_code}`} className="hover:bg-[#F8FAFC]">
+                      <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{row.period_code}</td>
+                      <td className="py-2 px-3 text-[#475569]">{formatDomainToken(row.region_code)}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A]">
+                        {formatNumber(row.value)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#475569]">
+                        {row.yoy_rate !== null && row.yoy_rate !== undefined ? `${row.yoy_rate}%` : '—'}
+                      </td>
+                      <td className="py-2 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <ProvenanceBadge status={row.is_user_input ? 'USER_INPUT' : row.data_status} />
+                          {row.source_document_code && (
+                            <span className="font-mono text-[10px] text-[#94A3B8]">{row.source_document_code}</span>
+                          )}
+                        </div>
+                      </td>
+                      {canEditFacts && (
+                        <td className="py-2 px-3 text-right whitespace-nowrap">
+                          {isOfficial ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8]">
+                              <Lock className="w-3 h-3" /> Resmi
+                            </span>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button size="sm" variant="secondary" onClick={() => openEditModal(row)}>
+                                <Edit3 className="w-3 h-3" /> Ubah
+                              </Button>
+                              <Button size="sm" variant="ghost" onClick={() => setDeletingFact(row)}>
+                                <Trash2 className="w-3 h-3 text-[#B91C1C]" />
+                              </Button>
+                            </div>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {operationalActivity.length > 0 && (
         <Card
-          title={`${formatDomainToken(measureGroup)} · ${formatDomainToken(regionCode)} (${formatDomainToken(periodGrain)})`}
-          provenance="REAL_PUBLIC"
-          className="lg:col-span-8"
+          title="Aktivitas Operasional Langsung"
+          provenance="LIVE_OPERATIONAL"
+          help="Agregasi langsung dari penyelesaian order produksi, penerimaan kendaraan jadi (GRN FG), pemenuhan pesanan dealer, dan bukti terima (POD)."
         >
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={salesData.rows}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="period_code" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${Math.round(v / 1_000)}k` : String(v))} />
-                <Tooltip />
-                <Bar dataKey="value" name="Vehicles" fill="#3979C9" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">Periode</th>
+                  <th className="py-2 px-3 font-semibold text-right">Produksi Selesai</th>
+                  <th className="py-2 px-3 font-semibold text-right">GRN Kendaraan Jadi</th>
+                  <th className="py-2 px-3 font-semibold text-right">Pesanan Dealer Terpenuhi</th>
+                  <th className="py-2 px-3 font-semibold text-right">POD Diterima</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F6]">
+                {operationalActivity.map((act: any) => (
+                  <tr key={act.period_code} className="hover:bg-[#F8FAFC]">
+                    <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{act.period_code}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{formatNumber(act.production_completed_qty)}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{formatNumber(act.fg_grn_qty)}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{formatNumber(act.dealer_fulfilled_qty)}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{formatNumber(act.pod_accepted_qty)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </Card>
+      )}
 
-        <Card title="Regional Share" subtitle={regionalData?.latestPeriod ? `Latest period: ${regionalData.latestPeriod}` : ''} provenance="REAL_PUBLIC" className="lg:col-span-4">
-          <div className="space-y-2.5">
-            {(regionalData?.regionalSummary || []).map((r: any) => (
-              <div key={r.regionCode} className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs flex items-center justify-between">
-                <div className="font-semibold text-[#0F172A]">{formatDomainToken(r.regionCode)}</div>
-                <div className="text-right font-mono tabular-nums">
-                  <div className="font-bold text-[#0F172A]">{Number(r.value).toLocaleString()}</div>
-                  <div className="text-[11px] text-[#3979C9]">{r.sharePct !== null ? `${r.sharePct}% share` : ''}</div>
-                </div>
-              </div>
-            ))}
+      <Modal
+        open={factModalOpen}
+        title={editingFact ? `Ubah Data · ${editingFact.period_code}` : 'Tambah Data Penjualan / Pasok'}
+        onClose={() => {
+          setFactModalOpen(false);
+          setEditingFact(null);
+        }}
+      >
+        <form onSubmit={handleSaveFact} className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Metrik</label>
+              <select
+                value={factForm.measureGroup}
+                onChange={(e) => setFactForm({ ...factForm, measureGroup: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="SALES">Penjualan</option>
+                <option value="PRODUCTION">Produksi</option>
+                <option value="EXPORTS">Ekspor dari Jepang</option>
+                <option value="ELECTRIFIED_SALES">Penjualan Kendaraan Listrik</option>
+                <option value="LEXUS_SALES">Penjualan Lexus</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Wilayah</label>
+              <select
+                value={factForm.regionCode}
+                onChange={(e) => setFactForm({ ...factForm, regionCode: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                {regionOptions.map((r) => (
+                  <option key={r.code} value={r.code}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-        </Card>
-      </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Jenis Periode</label>
+              <select
+                value={factForm.periodGrain}
+                onChange={(e) => {
+                  const nextGrain = e.target.value as 'MONTHLY' | 'ANNUAL';
+                  setFactForm({
+                    ...factForm,
+                    periodGrain: nextGrain,
+                    periodCode: nextGrain === 'ANNUAL' ? String(new Date().getFullYear()) : getCurrentMonthCode(),
+                  });
+                }}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="MONTHLY">Bulanan (YYYY-MM)</option>
+                <option value="ANNUAL">Tahunan (YYYY)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Kode Periode</label>
+              <input
+                type="text"
+                required
+                placeholder={factForm.periodGrain === 'ANNUAL' ? '2026' : '2026-10'}
+                pattern={factForm.periodGrain === 'ANNUAL' ? '^\\d{4}$' : '^\\d{4}-\\d{2}$'}
+                value={factForm.periodCode}
+                onChange={(e) => setFactForm({ ...factForm, periodCode: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Volume (unit)</label>
+              <input
+                type="number"
+                required
+                min={0}
+                step="any"
+                value={factForm.value}
+                onChange={(e) => setFactForm({ ...factForm, value: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Perubahan YoY % (opsional)</label>
+              <input
+                type="number"
+                step="any"
+                value={factForm.yoyRate}
+                onChange={(e) => setFactForm({ ...factForm, yoyRate: e.target.value })}
+                placeholder="mis. 4.2"
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold mb-1">Catatan (opsional)</label>
+            <input
+              type="text"
+              value={factForm.notes}
+              onChange={(e) => setFactForm({ ...factForm, notes: e.target.value })}
+              placeholder="Sumber atau keterangan input"
+              className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setFactModalOpen(false);
+                setEditingFact(null);
+              }}
+            >
+              Batal
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? 'Menyimpan...' : editingFact ? 'Simpan Perubahan' : 'Simpan Data'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmModal
+        open={Boolean(deletingFact)}
+        title="Hapus Data Periode"
+        message={`Hapus catatan ${formatDomainToken(deletingFact?.measure_group)} (${formatDomainToken(deletingFact?.region_code)}) untuk periode ${deletingFact?.period_code}?`}
+        confirmLabel="Hapus"
+        onConfirm={handleDeleteFact}
+        onClose={() => setDeletingFact(null)}
+      />
     </div>
   );
 }
@@ -157,9 +589,29 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
   const { hasPermission } = useAuth();
   const [runs, setRuns] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
-  const [form, setForm] = useState({ metricGroup: 'SALES', regionCode: 'GLOBAL', horizon: 6, method: 'SEASONAL_NAIVE', windowSize: 3 });
+  const [master, setMaster] = useState<any>(null);
+  const [form, setForm] = useState({
+    metricGroup: 'SALES',
+    regionCode: 'GLOBAL',
+    horizon: 6,
+    method: 'SEASONAL_NAIVE',
+    windowSize: 3,
+    sourceMode: 'AUTO',
+  });
   const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    apiFetch('/master-data').then(setMaster).catch(() => {});
+  }, []);
+
+  const regionOptions = useMemo(() => {
+    const raw: any[] = master?.regions || [];
+    if (raw.length > 0) {
+      return raw.map((r) => ({ code: r.region_code as string, label: formatDomainToken(r.region_code) || r.region_name }));
+    }
+    return FALLBACK_REGION_CODES.map((code) => ({ code, label: formatDomainToken(code) }));
+  }, [master]);
 
   const load = () => {
     apiFetch<any[]>('/demand/forecasts').then((list) => {
@@ -182,11 +634,11 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
     setMsg(null);
     try {
       const res = await apiFetch<any>('/demand/forecasts/run', { method: 'POST', body: form });
-      setMsg({ tone: 'success', text: `Forecast ${res.result.run_number} generated via background worker.` });
+      setMsg({ tone: 'success', text: `Forecast ${res.result.run_number} berhasil dibuat.` });
       setSelected(res.result);
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Forecast failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Forecast gagal dijalankan.' });
     } finally {
       setRunning(false);
     }
@@ -197,123 +649,155 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
     try {
       const updated = await apiFetch(`/demand/forecasts/${forecastRunId}/review`, {
         method: 'POST',
-        body: { status, comment: `Reviewed via Demand Forecasts (${status})` },
+        body: { status, comment: `Ditinjau melalui Forecast Permintaan (${formatStatusLabel(status)})` },
       });
       setSelected(updated);
-      setMsg({ tone: 'success', text: `Forecast marked ${formatStatusLabel(status).toLowerCase()}.` });
+      setMsg({ tone: 'success', text: `Forecast ditandai ${formatStatusLabel(status).toLowerCase()}.` });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Forecast review failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Peninjauan forecast gagal.' });
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Baseline Monthly Forecasts"
-        subtitle="Decision-support projections generated from 2024–2026 monthly history using Seasonal Naive or Moving Average."
+        title="Forecast Permintaan"
+        help="Proyeksi bulanan berbasis riwayat aktual menggunakan Naif Musiman (lag 12 bulan) atau Rata-rata Bergerak. Akurasi dievaluasi dengan WAPE dan Bias pada periode backtest."
       />
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
       {hasPermission('demand.write') && (
-        <Card title="Run Baseline Forecast">
-          <form onSubmit={handleRun} className="flex flex-wrap items-end gap-4">
+        <Card title="Jalankan Forecast">
+          <form onSubmit={handleRun} className="flex flex-wrap items-end gap-3.5">
             <div>
-              <label className="block text-xs font-semibold mb-1">Measure</label>
-              <select value={form.metricGroup} onChange={(e) => setForm({ ...form, metricGroup: e.target.value })} className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white">
-                <option value="SALES">Global sales</option>
-                <option value="PRODUCTION">Vehicle production</option>
-                <option value="EXPORTS">Japan exports</option>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Metrik</label>
+              <select
+                value={form.metricGroup}
+                onChange={(e) => setForm({ ...form, metricGroup: e.target.value })}
+                className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="SALES">Penjualan</option>
+                <option value="PRODUCTION">Produksi</option>
+                <option value="EXPORTS">Ekspor dari Jepang</option>
+                <option value="ELECTRIFIED_SALES">Penjualan Kendaraan Listrik</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Region</label>
-              <select value={form.regionCode} onChange={(e) => setForm({ ...form, regionCode: e.target.value })} className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white">
-                <option value="GLOBAL">Global</option>
-                <option value="JAPAN">Japan</option>
-                <option value="NORTH_AMERICA">North America</option>
-                <option value="EUROPE">Europe</option>
-                <option value="ASIA">Asia</option>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Wilayah</label>
+              <select
+                value={form.regionCode}
+                onChange={(e) => setForm({ ...form, regionCode: e.target.value })}
+                className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                {regionOptions.map((r) => (
+                  <option key={r.code} value={r.code}>
+                    {r.label}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Method</label>
-              <select value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value })} className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white">
-                <option value="SEASONAL_NAIVE">Seasonal Naive (12-mo lag)</option>
-                <option value="MOVING_AVERAGE">Moving Average</option>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Sumber Seri</label>
+              <select
+                value={form.sourceMode}
+                onChange={(e) => setForm({ ...form, sourceMode: e.target.value })}
+                className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="AUTO">Otomatis</option>
+                <option value="COMBINED">Gabungan</option>
+                <option value="OFFICIAL">Publik Resmi</option>
+                <option value="OPERATIONAL">Operasional / CRUD</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Metode</label>
+              <select
+                value={form.method}
+                onChange={(e) => setForm({ ...form, method: e.target.value })}
+                className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="SEASONAL_NAIVE">Naif Musiman (lag 12)</option>
+                <option value="MOVING_AVERAGE">Rata-rata Bergerak</option>
               </select>
             </div>
             {form.method === 'MOVING_AVERAGE' && (
               <div>
-                <label className="block text-xs font-semibold mb-1">Window (Months)</label>
+                <label className="block text-[11px] font-semibold text-[#475569] mb-1">Jendela</label>
                 <input
                   type="number"
                   min={2}
                   max={12}
                   value={form.windowSize}
                   onChange={(e) => setForm({ ...form, windowSize: Number(e.target.value) })}
-                  className="w-20 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg"
+                  className="w-16 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg font-mono"
                 />
               </div>
             )}
             <div>
-              <label className="block text-xs font-semibold mb-1">Horizon (Months)</label>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Horizon (bln)</label>
               <input
                 type="number"
                 min={1}
                 max={24}
                 value={form.horizon}
                 onChange={(e) => setForm({ ...form, horizon: Number(e.target.value) })}
-                className="w-20 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg"
+                className="w-16 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg font-mono"
               />
             </div>
-            <Button type="submit" variant="primary" disabled={running}>
-              <Play className="w-3.5 h-3.5" /> {running ? 'Running...' : 'Generate Forecast'}
+            <Button type="submit" size="sm" variant="primary" disabled={running}>
+              <Play className="w-3.5 h-3.5" /> {running ? 'Memproses...' : 'Jalankan'}
             </Button>
           </form>
         </Card>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <Card title="Saved Forecast Runs" className="lg:col-span-5">
-          <div className="divide-y divide-[#EEF2F6]">
-            {runs.map((r) => (
-              <button
-                key={r.forecast_run_id}
-                type="button"
-                onClick={() => apiFetch(`/demand/forecasts/${r.forecast_run_id}`).then(setSelected)}
-                className={`w-full text-left py-3 px-2.5 rounded-lg hover:bg-[#F8FAFC] flex items-center justify-between cursor-pointer ${
-                  selected?.forecast_run_id === r.forecast_run_id ? 'bg-[#EDF2FA]' : ''
-                }`}
-              >
-                <div>
-                  <div className="font-mono text-xs font-bold text-[#0F172A]">{r.run_number}</div>
-                  <div className="text-[11px] text-[#64748B] mt-0.5">
-                    {formatDomainToken(r.metric_group)} · {formatDomainToken(r.region_code)} · {formatDomainToken(r.method)}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <Card title={`Riwayat Forecast (${runs.length})`} className="lg:col-span-5">
+          {runs.length === 0 ? (
+            <EmptyState title="Belum ada forecast" />
+          ) : (
+            <div className="divide-y divide-[#EEF2F6]">
+              {runs.map((r) => (
+                <button
+                  key={r.forecast_run_id}
+                  type="button"
+                  onClick={() => apiFetch(`/demand/forecasts/${r.forecast_run_id}`).then(setSelected)}
+                  className={`w-full text-left py-2.5 px-2.5 rounded-lg hover:bg-[#F8FAFC] flex items-center justify-between cursor-pointer ${
+                    selected?.forecast_run_id === r.forecast_run_id ? 'bg-[#EDF2FA]' : ''
+                  }`}
+                >
+                  <div>
+                    <div className="font-mono text-xs font-bold text-[#0F172A]">{r.run_number}</div>
+                    <div className="text-[11px] text-[#64748B] mt-0.5">
+                      {formatDomainToken(r.metric_group)} · {formatDomainToken(r.region_code)} · {formatDomainToken(r.method)}
+                    </div>
                   </div>
-                </div>
-                <div className="text-right">
-                  <StatusBadge status={r.status} />
-                  <div className="text-[11px] font-mono tabular-nums text-[#475569] mt-1">WAPE: {r.wape !== null ? `${r.wape}%` : 'N/A'}</div>
-                </div>
-              </button>
-            ))}
-          </div>
+                  <div className="text-right">
+                    <StatusBadge status={r.status} />
+                    <div className="text-[11px] font-mono tabular-nums text-[#475569] mt-0.5">
+                      WAPE {r.wape !== null ? `${r.wape}%` : '—'}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </Card>
 
         <Card
-          title={selected ? `Forecast ${selected.run_number} · ${formatDomainToken(selected.method)}` : 'Select a Forecast Run'}
-          subtitle={selected ? `${selected.evaluation_note} · Bias: ${selected.bias ?? 'N/A'}%` : ''}
+          title={selected ? `${selected.run_number} · ${formatDomainToken(selected.method)}` : 'Detail Proyeksi'}
+          help="WAPE (Weighted Absolute Percentage Error) mengukur rata-rata kesalahan absolut tertimbang terhadap total aktual. Bias positif menandakan kecenderungan over-forecast, negatif menandakan under-forecast."
           action={
             selected &&
             selected.status === 'GENERATED' &&
             hasPermission('demand.approve') && (
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="primary" onClick={() => handleReviewForecast(selected.forecast_run_id, 'APPROVED')}>
-                  <CheckCircle2 className="w-3 h-3" /> Approve
+                  <CheckCircle2 className="w-3 h-3" /> Setujui
                 </Button>
                 <Button size="sm" variant="danger" onClick={() => handleReviewForecast(selected.forecast_run_id, 'REJECTED')}>
-                  Reject
+                  Tolak
                 </Button>
               </div>
             )
@@ -322,29 +806,54 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
         >
           {selected ? (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-4 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-3 py-2">
+                <span className="inline-flex items-center gap-1">
+                  <span className="text-[#64748B]">WAPE:</span>
+                  <strong className="font-mono tabular-nums text-[#0F172A]">
+                    {selected.wape !== null ? `${selected.wape}%` : '—'}
+                  </strong>
+                  <InfoTooltip
+                    title="WAPE"
+                    content="Total |Aktual - Forecast| dibagi total Aktual pada periode backtest. Semakin kecil semakin akurat."
+                  />
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="text-[#64748B]">Bias:</span>
+                  <strong className="font-mono tabular-nums text-[#0F172A]">
+                    {selected.bias !== null ? `${selected.bias}%` : '—'}
+                  </strong>
+                  <InfoTooltip
+                    title="Bias Forecast"
+                    content="Rata-rata selisih berarah (Forecast - Aktual). Mendekati 0% berarti seimbang."
+                  />
+                </span>
+                <StatusBadge status={selected.status} />
+              </div>
+
               <div className="h-60">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={selected.values}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                     <XAxis dataKey="period_code" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${Math.round(v / 1_000)}k` : String(v))} />
-                    <Tooltip />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
+                    <Tooltip formatter={(val: any) => [formatNumber(Number(val)), 'Proyeksi']} />
                     <Legend />
-                    <Line type="monotone" dataKey="forecast_qty" name="Forecast Vehicles" stroke="#3979C9" strokeWidth={2} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="forecast_qty" name="Proyeksi unit" stroke="#3979C9" strokeWidth={2} isAnimationActive={false} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {selected.values.map((v: any) => (
+                {(selected.values || []).map((v: any) => (
                   <div key={v.forecast_value_id} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs">
                     <div className="font-mono text-[#64748B]">{v.period_code}</div>
-                    <div className="font-mono font-bold text-[#0F172A] tabular-nums">{Number(v.forecast_qty).toLocaleString()}</div>
+                    <div className="font-mono font-bold text-[#0F172A] tabular-nums">{formatNumber(v.forecast_qty)}</div>
                   </div>
                 ))}
               </div>
             </div>
           ) : (
-            <LoadingState label="Select a forecast run to inspect projections" />
+            <EmptyState title="Pilih forecast untuk melihat grafik proyeksi" />
           )}
         </Card>
       </div>
@@ -377,21 +886,21 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
 
   const [planForm, setPlanForm] = useState({
     planName: '',
-    periodCode: '2026-12',
-    regionId: 'REG_JP',
-    lines: [{ modelId: 'MOD-001', forecastQty: 30, dealerOrderQty: 10, plannedQty: 40 }],
+    periodCode: getCurrentMonthCode(),
+    regionId: '',
+    lines: [{ modelId: '', forecastQty: 30, dealerOrderQty: 10, plannedQty: 40 }],
   });
   const [orderForm, setOrderForm] = useState({
-    dealerId: 'DLR-001',
-    regionId: 'REG_JP',
-    requestedPeriod: '2026-12',
-    requestedDate: '2026-12-15',
+    dealerId: '',
+    regionId: '',
+    requestedPeriod: getCurrentMonthCode(),
+    requestedDate: getCurrentDateIso(),
     notes: '',
     submitImmediately: true,
-    lines: [{ modelId: 'MOD-001', quantity: 10 }],
+    lines: [{ modelId: '', quantity: 10 }],
   });
 
-  const load = () => {
+  const load = useCallback(() => {
     apiFetch<any[]>('/demand/plans').then(setPlans).catch(() => {});
     apiFetch<any[]>('/demand/dealer-orders').then(setOrders).catch(() => {});
     apiFetch<{ advisoryOnly: boolean; note: string; recommendations: any[] }>('/demand/dealer-orders/recommendations')
@@ -408,11 +917,32 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
     } else {
       setOrderDetail(null);
     }
-  };
+  }, [detailPlanId, detailOrderId]);
 
   useEffect(() => {
     load();
-  }, [detailPlanId, detailOrderId]);
+  }, [load]);
+
+  useEffect(() => {
+    if (!master) return;
+    const defaultRegion = master.regions?.[0]?.region_id || '';
+    const defaultModel = master.models?.[0]?.model_id || '';
+    const defaultDealer = master.dealers?.[0]?.dealer_id || '';
+    setPlanForm((prev) => ({
+      ...prev,
+      regionId: prev.regionId || defaultRegion,
+      lines: prev.lines.map((l) => ({ ...l, modelId: l.modelId || defaultModel })),
+    }));
+    setOrderForm((prev) => ({
+      ...prev,
+      dealerId: prev.dealerId || defaultDealer,
+      regionId: prev.regionId || defaultRegion,
+      lines: prev.lines.map((l) => ({ ...l, modelId: l.modelId || defaultModel })),
+    }));
+  }, [master]);
+
+  const defaultRegionId = master?.regions?.[0]?.region_id || '';
+  const defaultModelId = master?.models?.[0]?.model_id || '';
 
   const handleCreatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -423,9 +953,9 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
         body: {
           planName: planForm.planName,
           periodCode: planForm.periodCode,
-          regionId: planForm.regionId,
+          regionId: planForm.regionId || defaultRegionId,
           lines: planForm.lines.map((l) => ({
-            modelId: l.modelId,
+            modelId: l.modelId || defaultModelId,
             forecastQty: Number(l.forecastQty),
             dealerOrderQty: Number(l.dealerOrderQty),
             plannedQty: Number(l.plannedQty),
@@ -435,14 +965,14 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
       setModalOpen(false);
       setPlanForm({
         planName: '',
-        periodCode: '2026-12',
-        regionId: 'REG_JP',
-        lines: [{ modelId: 'MOD-001', forecastQty: 30, dealerOrderQty: 10, plannedQty: 40 }],
+        periodCode: getCurrentMonthCode(),
+        regionId: defaultRegionId,
+        lines: [{ modelId: defaultModelId, forecastQty: 30, dealerOrderQty: 10, plannedQty: 40 }],
       });
-      setMsg({ tone: 'success', text: 'Demand plan created in draft status.' });
+      setMsg({ tone: 'success', text: 'Rencana permintaan dibuat sebagai draf.' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to create demand plan.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal membuat rencana permintaan.' });
     }
   };
 
@@ -465,10 +995,10 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
         },
       });
       setEditPlan(null);
-      setMsg({ tone: 'success', text: 'Draft demand plan updated.' });
+      setMsg({ tone: 'success', text: 'Draf rencana permintaan diperbarui.' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unable to update demand plan.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal memperbarui rencana permintaan.' });
     }
   };
 
@@ -476,26 +1006,29 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
     e.preventDefault();
     setMsg(null);
     try {
+      const selectedDealerObj = (master?.dealers || []).find((d: any) => d.dealer_id === orderForm.dealerId);
       await apiFetch('/demand/dealer-orders', {
         method: 'POST',
         body: {
           dealerId: orderForm.dealerId,
-          regionId: orderForm.regionId,
+          regionId: selectedDealerObj?.region_id || orderForm.regionId || defaultRegionId,
           requestedPeriod: orderForm.requestedPeriod,
           requestedDate: orderForm.requestedDate,
           notes: orderForm.notes,
           submitImmediately: orderForm.submitImmediately,
-          lines: orderForm.lines.map((l) => ({ modelId: l.modelId, quantity: Number(l.quantity) })),
+          lines: orderForm.lines.map((l) => ({ modelId: l.modelId || defaultModelId, quantity: Number(l.quantity) })),
         },
       });
       setOrderModalOpen(false);
       setMsg({
         tone: 'success',
-        text: orderForm.submitImmediately ? 'Dealer order created and submitted for approval.' : 'Dealer order saved in draft.',
+        text: orderForm.submitImmediately
+          ? 'Pesanan dealer dibuat dan diajukan untuk persetujuan.'
+          : 'Pesanan dealer disimpan sebagai draf.',
       });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to create dealer order.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal membuat pesanan dealer.' });
     }
   };
 
@@ -514,10 +1047,10 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
         },
       });
       setEditOrder(null);
-      setMsg({ tone: 'success', text: 'Draft dealer order updated.' });
+      setMsg({ tone: 'success', text: 'Draf pesanan dealer diperbarui.' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unable to update dealer order.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal memperbarui pesanan dealer.' });
     }
   };
 
@@ -531,15 +1064,15 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
       if (action === 'REVISE' && res?.nextDraftPlanId) {
         setMsg({
           tone: 'success',
-          text: `Plan revised. Cloned new draft ${res.nextDraftPlan?.plan_number || res.nextDraftPlanId} (v${res.nextDraftPlan?.version || 2}).`,
+          text: `Rencana direvisi menjadi draf baru ${res.nextDraftPlan?.plan_number || res.nextDraftPlanId} (v${res.nextDraftPlan?.version || 2}).`,
         });
         navigate(`/app/demand/plans/${res.nextDraftPlanId}`);
       } else {
-        setMsg({ tone: 'success', text: `Demand plan updated (${formatDomainToken(action)}).` });
+        setMsg({ tone: 'success', text: `Rencana permintaan diperbarui (${formatDomainToken(action)}).` });
       }
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Transition failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Transisi rencana gagal.' });
     }
   };
 
@@ -550,10 +1083,10 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
         method: 'POST',
         body: { targetStatus, comment: comment || undefined },
       });
-      setMsg({ tone: 'success', text: `Dealer order marked ${formatStatusLabel(targetStatus).toLowerCase()}.` });
+      setMsg({ tone: 'success', text: `Pesanan dealer ditandai ${formatStatusLabel(targetStatus).toLowerCase()}.` });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Dealer order update failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Pembaruan pesanan dealer gagal.' });
     }
   };
 
@@ -575,9 +1108,9 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
     setOrderForm({
       dealerId: rec.dealerId,
       regionId: rec.regionId,
-      requestedPeriod: '2026-12',
-      requestedDate: '2026-12-15',
-      notes: `Replenishment advisory: ${rec.rationale}`,
+      requestedPeriod: getCurrentMonthCode(),
+      requestedDate: getCurrentDateIso(),
+      notes: `Saran pengisian ulang: ${rec.rationale}`,
       submitImmediately: true,
       lines: [{ modelId: rec.modelId, quantity: rec.recommendedQty }],
     });
@@ -585,46 +1118,49 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Demand Plans & Dealer Orders"
-        subtitle="Approved demand plans stay separate from factory schedules until planners explicitly release them."
+        title="Rencana Permintaan & Pesanan Dealer"
+        help="Gerbang rilis dua langkah: rencana permintaan yang disetujui belum otomatis masuk jadwal pabrik sebelum dirilis secara eksplisit ke produksi."
         actions={
           hasPermission('demand.write') && (
             <div className="flex items-center gap-2">
-              <Button variant="secondary" onClick={() => setOrderModalOpen(true)}>
-                <Plus className="w-4 h-4" /> New Dealer Order
+              <Button size="sm" variant="secondary" onClick={() => setOrderModalOpen(true)}>
+                <Plus className="w-3.5 h-3.5" /> Pesanan Dealer
               </Button>
-              <Button variant="primary" onClick={() => setModalOpen(true)}>
-                <Plus className="w-4 h-4" /> New Demand Plan
+              <Button size="sm" variant="primary" onClick={() => setModalOpen(true)}>
+                <Plus className="w-3.5 h-3.5" /> Rencana Permintaan
               </Button>
             </div>
           )
         }
       />
+
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
       {detail && (
         <Card
-          title={`Demand Plan: ${detail.plan_number} · v${detail.version || 1}`}
-          subtitle={`${detail.plan_name}${detail.parent_plan_id ? ` · Cloned from ${detail.parent_plan_id}` : ''}`}
+          title={`${detail.plan_number} · v${detail.version || 1}`}
+          subtitle={`${detail.plan_name}${detail.parent_plan_id ? ` · Revisi dari ${detail.parent_plan_id}` : ''}`}
           action={
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => setTraceTarget({ entityType: 'DEMAND_PLAN', entityId: detail.demand_plan_id, label: detail.plan_number })}
+                onClick={() =>
+                  setTraceTarget({ entityType: 'DEMAND_PLAN', entityId: detail.demand_plan_id, label: detail.plan_number })
+                }
               >
-                <GitBranch className="w-3.5 h-3.5" /> Traceability
+                <GitBranch className="w-3.5 h-3.5" /> Ketertelusuran
               </Button>
               <StatusBadge status={detail.status} />
             </div>
           }
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs mb-4">
-            <div><span className="text-[#64748B]">Period:</span> <strong className="font-mono">{detail.period_code}</strong></div>
-            <div><span className="text-[#64748B]">Approved By:</span> <strong>{detail.approved_by_name || 'Pending'}</strong></div>
-            <div><span className="text-[#64748B]">Released By:</span> <strong>{detail.released_by_name || 'Not yet released'}</strong></div>
+            <div><span className="text-[#64748B]">Periode:</span> <strong className="font-mono">{detail.period_code}</strong></div>
+            <div><span className="text-[#64748B]">Disetujui:</span> <strong>{detail.approved_by_name || 'Menunggu'}</strong></div>
+            <div><span className="text-[#64748B]">Dirilis:</span> <strong>{detail.released_by_name || 'Belum dirilis'}</strong></div>
           </div>
           {(detail.lines || []).length > 0 && (
             <div className="mb-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
@@ -632,21 +1168,21 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                 <div key={l.line_id} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
                   <div className="font-mono font-bold text-[#0F172A]">{l.model_code} · {l.model_name}</div>
                   <div className="font-mono tabular-nums text-[#475569] mt-0.5">
-                    Forecast {l.forecast_qty} · Dealer Orders {l.dealer_order_qty} · Planned {l.planned_qty}
+                    Forecast {l.forecast_qty} · Dealer {l.dealer_order_qty} · Rencana {l.planned_qty}
                   </div>
                 </div>
               ))}
             </div>
           )}
-          <div className="text-xs font-semibold mb-2">Workflow History</div>
+          <div className="text-xs font-semibold mb-2">Riwayat Transisi</div>
           <div className="space-y-1.5">
             {(detail.events || []).map((ev: any) => (
               <div key={ev.event_id} className="text-xs text-[#475569] bg-[#F8FAFC] px-3 py-2 rounded-lg border border-[#E2E8F0]">
-                <span className="font-mono tabular-nums text-[#64748B]">{ev.occurred_at.slice(0, 19)}</span>
+                <span className="font-mono tabular-nums text-[#64748B]">{ev.occurred_at.slice(0, 19).replace('T', ' ')}</span>
                 {' · '}
                 <span className="font-medium text-[#0F172A]">{formatDomainToken(ev.event_type)}</span>
                 {' ('}
-                {ev.previous_status ? formatStatusLabel(ev.previous_status) : 'New'} → {formatStatusLabel(ev.new_status)}
+                {ev.previous_status ? formatStatusLabel(ev.previous_status) : 'Baru'} → {formatStatusLabel(ev.new_status)}
                 {')'}
               </div>
             ))}
@@ -656,164 +1192,168 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
 
       {orderDetail && (
         <Card
-          title={`Dealer Order · ${orderDetail.order_number}`}
-          subtitle={`${orderDetail.dealer_name} · Requested Period ${orderDetail.requested_period} · Requested Date ${orderDetail.requested_date}`}
+          title={`Pesanan Dealer · ${orderDetail.order_number}`}
+          subtitle={`${orderDetail.dealer_name} · Periode ${orderDetail.requested_period} · Target ${orderDetail.requested_date}`}
           action={<StatusBadge status={orderDetail.status} />}
         >
           <div className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {(orderDetail.lines || []).map((l: any) => (
-                <div key={l.dealer_order_line_id} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+              {(orderDetail.lines || []).map((l: any, idx: number) => (
+                <div key={l.line_id || `${l.model_id}-${idx}`} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
                   <div className="font-mono font-bold text-[#0F172A]">{l.model_code} · {l.model_name}</div>
                   <div className="font-mono tabular-nums text-[#475569] mt-0.5">
-                    Requested {l.quantity} · Fulfilled {l.fulfilled_qty}
+                    Diminta {l.quantity} · Terpenuhi {l.fulfilled_qty}
                   </div>
                 </div>
               ))}
             </div>
-            {orderDetail.notes && <p className="text-[#475569]">Notes: {orderDetail.notes}</p>}
+            {orderDetail.notes && <p className="text-[#475569]">Catatan: {orderDetail.notes}</p>}
           </div>
         </Card>
       )}
 
-      <Card title="Demand Plans">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
-              <tr>
-                <th className="py-2.5 px-3 font-semibold">Plan Number</th>
-                <th className="py-2.5 px-3 font-semibold">Name & Region</th>
-                <th className="py-2.5 px-3 font-semibold">Period</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Planned Units</th>
-                <th className="py-2.5 px-3 font-semibold">Status</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EEF2F6]">
-              {plans.map((p) => {
-                const total = (p.lines || []).reduce((s: number, l: any) => s + Number(l.planned_qty), 0);
-                const firstLine = p.lines?.[0];
-                return (
-                  <tr key={p.demand_plan_id} className="hover:bg-[#F8FAFC]">
-                    <td className="py-2.5 px-3 font-mono font-bold">
-                      <Link to={`/app/demand/plans/${p.demand_plan_id}`} className="text-[#3979C9] hover:underline">
-                        {p.plan_number} {p.version > 1 ? `v${p.version}` : ''}
-                      </Link>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="font-medium text-[#0F172A]">{p.plan_name}</div>
-                      <div className="text-[11px] text-[#64748B]">{p.region_name}</div>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums">{p.period_code}</td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">{total}</td>
-                    <td className="py-2.5 px-3"><StatusBadge status={p.status} /></td>
-                    <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
-                      {hasPermission('demand.write') && p.status === 'DRAFT' && (
-                        <>
+      <Card title={`Rencana Permintaan (${plans.length})`}>
+        {plans.length === 0 ? (
+          <EmptyState title="Belum ada rencana permintaan" />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">Nomor</th>
+                  <th className="py-2.5 px-3 font-semibold">Nama & Wilayah</th>
+                  <th className="py-2.5 px-3 font-semibold">Periode</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Unit</th>
+                  <th className="py-2.5 px-3 font-semibold">Status</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F6]">
+                {plans.map((p) => {
+                  const total = (p.lines || []).reduce((s: number, l: any) => s + Number(l.planned_qty), 0);
+                  const firstLine = p.lines?.[0];
+                  return (
+                    <tr key={p.demand_plan_id} className="hover:bg-[#F8FAFC]">
+                      <td className="py-2.5 px-3 font-mono font-bold">
+                        <Link to={`/app/demand/plans/${p.demand_plan_id}`} className="text-[#3979C9] hover:underline">
+                          {p.plan_number} {p.version > 1 ? `v${p.version}` : ''}
+                        </Link>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-medium text-[#0F172A]">{p.plan_name}</div>
+                        <div className="text-[11px] text-[#64748B]">{p.region_name}</div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono tabular-nums">{p.period_code}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">{formatNumber(total)}</td>
+                      <td className="py-2.5 px-3"><StatusBadge status={p.status} /></td>
+                      <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
+                        {hasPermission('demand.write') && p.status === 'DRAFT' && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                setEditPlan({
+                                  demand_plan_id: p.demand_plan_id,
+                                  plan_name: p.plan_name,
+                                  period_code: p.period_code,
+                                  lines: (p.lines?.length ? p.lines : [firstLine]).filter(Boolean).map((l: any) => ({
+                                    modelId: l.model_id || defaultModelId,
+                                    forecastQty: l.forecast_qty ?? total,
+                                    dealerOrderQty: l.dealer_order_qty ?? 0,
+                                    plannedQty: l.planned_qty ?? total,
+                                  })),
+                                })
+                              }
+                            >
+                              <Edit3 className="w-3 h-3" /> Ubah
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => transitionPlan(p.demand_plan_id, 'SUBMIT')}>
+                              <Send className="w-3 h-3" /> Ajukan
+                            </Button>
+                          </>
+                        )}
+                        {hasPermission('demand.approve') && p.status === 'UNDER_REVIEW' && (
+                          <>
+                            <Button size="sm" variant="primary" onClick={() => transitionPlan(p.demand_plan_id, 'APPROVE')}>
+                              <CheckCircle2 className="w-3 h-3" /> Setujui
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() =>
+                                setCommentModal({
+                                  kind: 'PLAN_TRANSITION',
+                                  id: p.demand_plan_id,
+                                  action: 'REJECT',
+                                  title: `Tolak Rencana ${p.plan_number}`,
+                                })
+                              }
+                            >
+                              <XCircle className="w-3 h-3" /> Tolak
+                            </Button>
+                          </>
+                        )}
+                        {hasPermission('demand.release') && p.status === 'APPROVED' && (
+                          <Button size="sm" variant="amber" onClick={() => transitionPlan(p.demand_plan_id, 'RELEASE_TO_PRODUCTION')}>
+                            <Rocket className="w-3 h-3" /> Rilis
+                          </Button>
+                        )}
+                        {hasPermission('demand.write') && ['APPROVED', 'RELEASED_TO_PRODUCTION', 'UNDER_REVIEW'].includes(p.status) && (
                           <Button
                             size="sm"
                             variant="secondary"
                             onClick={() =>
-                              setEditPlan({
-                                demand_plan_id: p.demand_plan_id,
-                                plan_name: p.plan_name,
-                                period_code: p.period_code,
-                                lines: (p.lines?.length ? p.lines : [firstLine]).filter(Boolean).map((l: any) => ({
-                                  modelId: l.model_id || 'MOD-001',
-                                  forecastQty: l.forecast_qty ?? total,
-                                  dealerOrderQty: l.dealer_order_qty ?? 0,
-                                  plannedQty: l.planned_qty ?? total,
-                                })),
+                              setCommentModal({
+                                kind: 'PLAN_TRANSITION',
+                                id: p.demand_plan_id,
+                                action: 'REVISE',
+                                title: `Revisi Rencana ${p.plan_number}`,
                               })
                             }
                           >
-                            <Edit3 className="w-3 h-3" /> Edit
+                            <RotateCcw className="w-3 h-3" /> Revisi
                           </Button>
-                          <Button size="sm" variant="secondary" onClick={() => transitionPlan(p.demand_plan_id, 'SUBMIT')}>
-                            <Send className="w-3 h-3" /> Submit
-                          </Button>
-                        </>
-                      )}
-                      {hasPermission('demand.approve') && p.status === 'UNDER_REVIEW' && (
-                        <>
-                          <Button size="sm" variant="primary" onClick={() => transitionPlan(p.demand_plan_id, 'APPROVE')}>
-                            <CheckCircle2 className="w-3 h-3" /> Approve
-                          </Button>
+                        )}
+                        {hasPermission('demand.write') && ['DRAFT', 'UNDER_REVIEW', 'APPROVED'].includes(p.status) && (
                           <Button
                             size="sm"
-                            variant="danger"
+                            variant="ghost"
                             onClick={() =>
                               setCommentModal({
                                 kind: 'PLAN_TRANSITION',
                                 id: p.demand_plan_id,
-                                action: 'REJECT',
-                                title: `Reject Plan ${p.plan_number}`,
+                                action: 'CANCEL',
+                                title: `Batalkan Rencana ${p.plan_number}`,
                               })
                             }
                           >
-                            <XCircle className="w-3 h-3" /> Reject
+                            Batal
                           </Button>
-                        </>
-                      )}
-                      {hasPermission('demand.release') && p.status === 'APPROVED' && (
-                        <Button size="sm" variant="amber" onClick={() => transitionPlan(p.demand_plan_id, 'RELEASE_TO_PRODUCTION')}>
-                          <Rocket className="w-3 h-3" /> Release
-                        </Button>
-                      )}
-                      {hasPermission('demand.write') && ['APPROVED', 'RELEASED_TO_PRODUCTION', 'UNDER_REVIEW'].includes(p.status) && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() =>
-                            setCommentModal({
-                              kind: 'PLAN_TRANSITION',
-                              id: p.demand_plan_id,
-                              action: 'REVISE',
-                              title: `Revise Plan ${p.plan_number} (Creates New Draft Version)`,
-                            })
-                          }
-                        >
-                          <RotateCcw className="w-3 h-3" /> Revise
-                        </Button>
-                      )}
-                      {hasPermission('demand.write') && ['DRAFT', 'UNDER_REVIEW', 'APPROVED'].includes(p.status) && (
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() =>
-                            setCommentModal({
-                              kind: 'PLAN_TRANSITION',
-                              id: p.demand_plan_id,
-                              action: 'CANCEL',
-                              title: `Cancel Plan ${p.plan_number}`,
-                            })
-                          }
+                          title="Ketertelusuran"
+                          onClick={() => setTraceTarget({ entityType: 'DEMAND_PLAN', entityId: p.demand_plan_id, label: p.plan_number })}
                         >
-                          Cancel
+                          <GitBranch className="w-3 h-3" />
                         </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setTraceTarget({ entityType: 'DEMAND_PLAN', entityId: p.demand_plan_id, label: p.plan_number })}
-                      >
-                        <GitBranch className="w-3 h-3" />
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       {recommendations && recommendations.recommendations.length > 0 && (
         <Card
-          title="Dealer Replenishment Advisory (TOSS Rules)"
-          subtitle={recommendations.note}
+          title="Saran Pengisian Stok Dealer (TOSS)"
+          help={recommendations.note || 'Bersifat saran berdasarkan stok tersedia dealer dan kelas ABC; pengajuan pesanan tetap dilakukan secara manual.'}
           provenance="SYNTHETIC"
-          action={<span className="text-[11px] font-semibold text-[#92400E]">Advisory only · Manual submission required</span>}
         >
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -821,11 +1361,11 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                 <tr>
                   <th className="py-2 px-3 font-semibold">Dealer</th>
                   <th className="py-2 px-3 font-semibold">Model (ABC)</th>
-                  <th className="py-2 px-3 font-semibold text-right">Dealer Avail</th>
-                  <th className="py-2 px-3 font-semibold text-right">Open Orders</th>
-                  <th className="py-2 px-3 font-semibold text-right">Suggested Qty</th>
-                  <th className="py-2 px-3 font-semibold">Rationale</th>
-                  <th className="py-2 px-3 font-semibold text-right">Action</th>
+                  <th className="py-2 px-3 font-semibold text-right">Stok Dealer</th>
+                  <th className="py-2 px-3 font-semibold text-right">Pesanan Aktif</th>
+                  <th className="py-2 px-3 font-semibold text-right">Saran Unit</th>
+                  <th className="py-2 px-3 font-semibold">Dasar Saran</th>
+                  <th className="py-2 px-3 font-semibold text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EEF2F6]">
@@ -840,7 +1380,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                     <td className="py-2 px-3 text-right">
                       {hasPermission('demand.write') && (
                         <Button size="sm" variant="secondary" onClick={() => useRecommendation(rec)}>
-                          <Sparkles className="w-3 h-3" /> Prefill Order
+                          <Sparkles className="w-3 h-3" /> Isi Pesanan
                         </Button>
                       )}
                     </td>
@@ -852,140 +1392,173 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
         </Card>
       )}
 
-      <Card title="Dealer Orders">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
-              <tr>
-                <th className="py-2.5 px-3 font-semibold">Order Number</th>
-                <th className="py-2.5 px-3 font-semibold">Dealer</th>
-                <th className="py-2.5 px-3 font-semibold">Period</th>
-                <th className="py-2.5 px-3 font-semibold">Model & Qty</th>
-                <th className="py-2.5 px-3 font-semibold">Status</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EEF2F6]">
-              {orders.map((o) => (
-                <tr key={o.dealer_order_id} className="hover:bg-[#F8FAFC]">
-                  <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
-                    <Link to={`/app/demand/dealer-orders/${o.dealer_order_id}`} className="text-[#3979C9] hover:underline">
-                      {o.order_number}
-                    </Link>
-                  </td>
-                  <td className="py-2.5 px-3">{o.dealer_name}</td>
-                  <td className="py-2.5 px-3 font-mono tabular-nums">{o.requested_period}</td>
-                  <td className="py-2.5 px-3 font-mono tabular-nums">
-                    {(o.lines || []).map((l: any) => `${l.model_code}: ${l.quantity} (fulfilled ${l.fulfilled_qty})`).join(', ')}
-                  </td>
-                  <td className="py-2.5 px-3"><StatusBadge status={o.status} /></td>
-                  <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
-                    {hasPermission('demand.write') && o.status === 'DRAFT' && (
-                      <>
+      <Card title={`Pesanan Dealer (${orders.length})`}>
+        {orders.length === 0 ? (
+          <EmptyState title="Belum ada pesanan dealer" />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">Nomor Pesanan</th>
+                  <th className="py-2.5 px-3 font-semibold">Dealer</th>
+                  <th className="py-2.5 px-3 font-semibold">Periode</th>
+                  <th className="py-2.5 px-3 font-semibold">Model & Jumlah</th>
+                  <th className="py-2.5 px-3 font-semibold">Status</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F6]">
+                {orders.map((o) => (
+                  <tr key={o.dealer_order_id} className="hover:bg-[#F8FAFC]">
+                    <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
+                      <Link to={`/app/demand/dealer-orders/${o.dealer_order_id}`} className="text-[#3979C9] hover:underline">
+                        {o.order_number}
+                      </Link>
+                    </td>
+                    <td className="py-2.5 px-3">{o.dealer_name}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums">{o.requested_period}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums">
+                      {(o.lines || []).map((l: any) => `${l.model_code}: ${l.quantity} (terpenuhi ${l.fulfilled_qty})`).join(', ')}
+                    </td>
+                    <td className="py-2.5 px-3"><StatusBadge status={o.status} /></td>
+                    <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
+                      {hasPermission('demand.write') && o.status === 'DRAFT' && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              setEditOrder({
+                                dealer_order_id: o.dealer_order_id,
+                                order_number: o.order_number,
+                                requested_period: o.requested_period,
+                                requested_date: o.requested_date || getCurrentDateIso(),
+                                notes: o.notes || '',
+                                lines: (o.lines || []).map((l: any) => ({ modelId: l.model_id, quantity: l.quantity })),
+                              })
+                            }
+                          >
+                            <Edit3 className="w-3 h-3" /> Ubah
+                          </Button>
+                          <Button size="sm" variant="secondary" onClick={() => transitionOrder(o.dealer_order_id, 'SUBMITTED')}>
+                            Ajukan
+                          </Button>
+                        </>
+                      )}
+                      {hasPermission('demand.approve') && o.status === 'SUBMITTED' && (
+                        <>
+                          <Button size="sm" variant="primary" onClick={() => transitionOrder(o.dealer_order_id, 'APPROVED')}>
+                            Setujui
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() =>
+                              setCommentModal({
+                                kind: 'ORDER_TRANSITION',
+                                id: o.dealer_order_id,
+                                action: 'REJECTED',
+                                title: `Tolak Pesanan ${o.order_number}`,
+                              })
+                            }
+                          >
+                            Tolak
+                          </Button>
+                        </>
+                      )}
+                      {hasPermission('demand.write') && !['FULFILLED', 'CANCELLED', 'REJECTED'].includes(o.status) && (
                         <Button
                           size="sm"
-                          variant="secondary"
-                          onClick={() =>
-                            setEditOrder({
-                              dealer_order_id: o.dealer_order_id,
-                              order_number: o.order_number,
-                              requested_period: o.requested_period,
-                              requested_date: o.requested_date || '2026-12-15',
-                              notes: o.notes || '',
-                              lines: (o.lines || []).map((l: any) => ({ modelId: l.model_id, quantity: l.quantity })),
-                            })
-                          }
-                        >
-                          <Edit3 className="w-3 h-3" /> Edit
-                        </Button>
-                        <Button size="sm" variant="secondary" onClick={() => transitionOrder(o.dealer_order_id, 'SUBMITTED')}>
-                          Submit
-                        </Button>
-                      </>
-                    )}
-                    {hasPermission('demand.approve') && o.status === 'SUBMITTED' && (
-                      <>
-                        <Button size="sm" variant="primary" onClick={() => transitionOrder(o.dealer_order_id, 'APPROVED')}>
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
+                          variant="ghost"
                           onClick={() =>
                             setCommentModal({
                               kind: 'ORDER_TRANSITION',
                               id: o.dealer_order_id,
-                              action: 'REJECTED',
-                              title: `Reject Order ${o.order_number}`,
+                              action: 'CANCELLED',
+                              title: `Batalkan Pesanan ${o.order_number}`,
                             })
                           }
                         >
-                          Reject
+                          Batal
                         </Button>
-                      </>
-                    )}
-                    {hasPermission('demand.write') && !['FULFILLED', 'CANCELLED', 'REJECTED'].includes(o.status) && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          setCommentModal({
-                            kind: 'ORDER_TRANSITION',
-                            id: o.dealer_order_id,
-                            action: 'CANCELLED',
-                            title: `Cancel Order ${o.order_number}`,
-                          })
-                        }
-                      >
-                        Cancel
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
-      <Modal open={modalOpen} title="Create Demand Plan" onClose={() => setModalOpen(false)}>
+      <Modal open={modalOpen} title="Buat Rencana Permintaan" onClose={() => setModalOpen(false)}>
         <form onSubmit={handleCreatePlan} className="space-y-3 text-xs">
           <div>
-            <label className="block font-semibold mb-1">Plan Name</label>
-            <input type="text" required value={planForm.planName} onChange={(e) => setPlanForm({ ...planForm, planName: e.target.value })} placeholder="2026-12 Japan Hybrid Replenishment" className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg" />
+            <label className="block font-semibold mb-1">Nama Rencana</label>
+            <input
+              type="text"
+              required
+              value={planForm.planName}
+              onChange={(e) => setPlanForm({ ...planForm, planName: e.target.value })}
+              placeholder="Rencana pasok bulanan"
+              className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+            />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold mb-1">Period Code (YYYY-MM)</label>
-              <input type="text" required value={planForm.periodCode} onChange={(e) => setPlanForm({ ...planForm, periodCode: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+              <label className="block font-semibold mb-1">Periode (YYYY-MM)</label>
+              <input
+                type="text"
+                required
+                value={planForm.periodCode}
+                onChange={(e) => setPlanForm({ ...planForm, periodCode: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Region</label>
-              <select value={planForm.regionId} onChange={(e) => setPlanForm({ ...planForm, regionId: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white">
-                {(master?.regions || []).map((r: any) => <option key={r.region_id} value={r.region_id}>{r.region_name}</option>)}
+              <label className="block font-semibold mb-1">Wilayah</label>
+              <select
+                value={planForm.regionId}
+                onChange={(e) => setPlanForm({ ...planForm, regionId: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                {(master?.regions || []).map((r: any) => (
+                  <option key={r.region_id} value={r.region_id}>
+                    {r.region_name}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="font-semibold">Model Plan Lines ({planForm.lines.length})</label>
+              <label className="font-semibold">Baris Model ({planForm.lines.length})</label>
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={() =>
                   setPlanForm({
                     ...planForm,
-                    lines: [...planForm.lines, { modelId: master?.models?.[1]?.model_id || 'MOD-001', forecastQty: 20, dealerOrderQty: 5, plannedQty: 25 }],
+                    lines: [
+                      ...planForm.lines,
+                      {
+                        modelId: master?.models?.[1]?.model_id || defaultModelId,
+                        forecastQty: 20,
+                        dealerOrderQty: 5,
+                        plannedQty: 25,
+                      },
+                    ],
                   })
                 }
               >
-                <Plus className="w-3 h-3" /> Add Line
+                <Plus className="w-3 h-3" /> Tambah Baris
               </Button>
             </div>
             {planForm.lines.map((line, idx) => (
               <div key={idx} className="grid grid-cols-12 gap-2 items-end p-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
                 <div className="col-span-5">
-                  <label className="block text-[11px] font-semibold mb-0.5">Vehicle Model</label>
+                  <label className="block text-[11px] font-semibold mb-0.5">Model</label>
                   <select
                     value={line.modelId}
                     onChange={(e) => {
@@ -995,7 +1568,11 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                     }}
                     className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                   >
-                    {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                    {(master?.models || []).map((m: any) => (
+                      <option key={m.model_id} value={m.model_id}>
+                        {m.model_code}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div className="col-span-3">
@@ -1014,7 +1591,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                   />
                 </div>
                 <div className="col-span-3">
-                  <label className="block text-[11px] font-semibold mb-0.5">Planned</label>
+                  <label className="block text-[11px] font-semibold mb-0.5">Rencana</label>
                   <input
                     type="number"
                     min={1}
@@ -1034,7 +1611,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                       type="button"
                       onClick={() => setPlanForm({ ...planForm, lines: planForm.lines.filter((_, i) => i !== idx) })}
                       className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
-                      aria-label="Remove line"
+                      aria-label="Hapus baris"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1043,37 +1620,51 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
               </div>
             ))}
           </div>
-          <Button type="submit" variant="primary" className="w-full">Create Draft Plan</Button>
+          <Button type="submit" variant="primary" className="w-full">
+            Simpan Draf Rencana
+          </Button>
         </form>
       </Modal>
 
-      <Modal open={Boolean(editPlan)} title="Edit Draft Demand Plan" onClose={() => setEditPlan(null)}>
+      <Modal open={Boolean(editPlan)} title="Ubah Draf Rencana Permintaan" onClose={() => setEditPlan(null)}>
         {editPlan && (
           <form onSubmit={handleSaveEditPlan} className="space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold mb-1">Plan Name</label>
-                <input type="text" required value={editPlan.plan_name} onChange={(e) => setEditPlan({ ...editPlan, plan_name: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg" />
+                <label className="block font-semibold mb-1">Nama Rencana</label>
+                <input
+                  type="text"
+                  required
+                  value={editPlan.plan_name}
+                  onChange={(e) => setEditPlan({ ...editPlan, plan_name: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+                />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Period Code</label>
-                <input type="text" required value={editPlan.period_code} onChange={(e) => setEditPlan({ ...editPlan, period_code: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+                <label className="block font-semibold mb-1">Periode</label>
+                <input
+                  type="text"
+                  required
+                  value={editPlan.period_code}
+                  onChange={(e) => setEditPlan({ ...editPlan, period_code: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+                />
               </div>
             </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="font-semibold">Model Lines</label>
+                <label className="font-semibold">Baris Model</label>
                 <Button
                   size="sm"
                   variant="secondary"
                   onClick={() =>
                     setEditPlan({
                       ...editPlan,
-                      lines: [...(editPlan.lines || []), { modelId: master?.models?.[0]?.model_id || 'MOD-001', forecastQty: 20, dealerOrderQty: 0, plannedQty: 20 }],
+                      lines: [...(editPlan.lines || []), { modelId: defaultModelId, forecastQty: 20, dealerOrderQty: 0, plannedQty: 20 }],
                     })
                   }
                 >
-                  <Plus className="w-3 h-3" /> Add Line
+                  <Plus className="w-3 h-3" /> Tambah Baris
                 </Button>
               </div>
               {(editPlan.lines || []).map((line: any, idx: number) => (
@@ -1088,7 +1679,11 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                       }}
                       className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                     >
-                      {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                      {(master?.models || []).map((m: any) => (
+                        <option key={m.model_id} value={m.model_id}>
+                          {m.model_code}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="col-span-3">
@@ -1125,6 +1720,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                         type="button"
                         onClick={() => setEditPlan({ ...editPlan, lines: editPlan.lines.filter((_: any, i: number) => i !== idx) })}
                         className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                        aria-label="Hapus baris"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1133,33 +1729,43 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                 </div>
               ))}
             </div>
-            <Button type="submit" variant="primary" className="w-full">Save Draft Changes</Button>
+            <Button type="submit" variant="primary" className="w-full">
+              Simpan Perubahan
+            </Button>
           </form>
         )}
       </Modal>
 
-      <Modal open={orderModalOpen} title="Create Dealer Order" onClose={() => setOrderModalOpen(false)}>
+      <Modal open={orderModalOpen} title="Buat Pesanan Dealer" onClose={() => setOrderModalOpen(false)}>
         <form onSubmit={handleCreateOrder} className="space-y-3 text-xs">
           <div>
             <label className="block font-semibold mb-1">Dealer</label>
-            <select value={orderForm.dealerId} onChange={(e) => setOrderForm({ ...orderForm, dealerId: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white">
-              {(master?.dealers || []).map((d: any) => <option key={d.dealer_id} value={d.dealer_id}>{d.dealer_name}</option>)}
+            <select
+              value={orderForm.dealerId}
+              onChange={(e) => setOrderForm({ ...orderForm, dealerId: e.target.value })}
+              className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
+            >
+              {(master?.dealers || []).map((d: any) => (
+                <option key={d.dealer_id} value={d.dealer_id}>
+                  {d.dealer_name}
+                </option>
+              ))}
             </select>
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="font-semibold">Vehicle Lines ({orderForm.lines.length})</label>
+              <label className="font-semibold">Baris Kendaraan ({orderForm.lines.length})</label>
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={() =>
                   setOrderForm({
                     ...orderForm,
-                    lines: [...orderForm.lines, { modelId: master?.models?.[1]?.model_id || 'MOD-001', quantity: 5 }],
+                    lines: [...orderForm.lines, { modelId: master?.models?.[1]?.model_id || defaultModelId, quantity: 5 }],
                   })
                 }
               >
-                <Plus className="w-3 h-3" /> Add Model
+                <Plus className="w-3 h-3" /> Tambah Model
               </Button>
             </div>
             {orderForm.lines.map((line, idx) => (
@@ -1174,7 +1780,11 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                     }}
                     className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                   >
-                    {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                    {(master?.models || []).map((m: any) => (
+                      <option key={m.model_id} value={m.model_id}>
+                        {m.model_code}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div className="col-span-4">
@@ -1197,6 +1807,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                       type="button"
                       onClick={() => setOrderForm({ ...orderForm, lines: orderForm.lines.filter((_, i) => i !== idx) })}
                       className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                      aria-label="Hapus baris"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1207,55 +1818,88 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold mb-1">Period</label>
-              <input type="text" required value={orderForm.requestedPeriod} onChange={(e) => setOrderForm({ ...orderForm, requestedPeriod: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+              <label className="block font-semibold mb-1">Periode</label>
+              <input
+                type="text"
+                required
+                value={orderForm.requestedPeriod}
+                onChange={(e) => setOrderForm({ ...orderForm, requestedPeriod: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Requested Date</label>
-              <input type="date" required value={orderForm.requestedDate} onChange={(e) => setOrderForm({ ...orderForm, requestedDate: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+              <label className="block font-semibold mb-1">Tanggal Diminta</label>
+              <input
+                type="date"
+                required
+                value={orderForm.requestedDate}
+                onChange={(e) => setOrderForm({ ...orderForm, requestedDate: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
             </div>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Notes</label>
-            <input type="text" value={orderForm.notes} onChange={(e) => setOrderForm({ ...orderForm, notes: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg" />
+            <label className="block font-semibold mb-1">Catatan</label>
+            <input
+              type="text"
+              value={orderForm.notes}
+              onChange={(e) => setOrderForm({ ...orderForm, notes: e.target.value })}
+              className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+            />
           </div>
           <label className="flex items-center gap-2 text-[#475569]">
-            <input type="checkbox" checked={orderForm.submitImmediately} onChange={(e) => setOrderForm({ ...orderForm, submitImmediately: e.target.checked })} />
-            <span>Submit immediately for approval (uncheck to save as Draft)</span>
+            <input
+              type="checkbox"
+              checked={orderForm.submitImmediately}
+              onChange={(e) => setOrderForm({ ...orderForm, submitImmediately: e.target.checked })}
+            />
+            <span>Langsung ajukan untuk persetujuan</span>
           </label>
           <Button type="submit" variant="primary" className="w-full">
-            {orderForm.submitImmediately ? 'Submit Dealer Order' : 'Save Draft Order'}
+            {orderForm.submitImmediately ? 'Ajukan Pesanan Dealer' : 'Simpan Draf Pesanan'}
           </Button>
         </form>
       </Modal>
 
-      <Modal open={Boolean(editOrder)} title={`Edit Draft Order · ${editOrder?.order_number || ''}`} onClose={() => setEditOrder(null)}>
+      <Modal open={Boolean(editOrder)} title={`Ubah Pesanan · ${editOrder?.order_number || ''}`} onClose={() => setEditOrder(null)}>
         {editOrder && (
           <form onSubmit={handleSaveEditOrder} className="space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold mb-1">Requested Period</label>
-                <input type="text" required value={editOrder.requested_period} onChange={(e) => setEditOrder({ ...editOrder, requested_period: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+                <label className="block font-semibold mb-1">Periode</label>
+                <input
+                  type="text"
+                  required
+                  value={editOrder.requested_period}
+                  onChange={(e) => setEditOrder({ ...editOrder, requested_period: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+                />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Requested Date</label>
-                <input type="date" required value={editOrder.requested_date} onChange={(e) => setEditOrder({ ...editOrder, requested_date: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono" />
+                <label className="block font-semibold mb-1">Tanggal Diminta</label>
+                <input
+                  type="date"
+                  required
+                  value={editOrder.requested_date}
+                  onChange={(e) => setEditOrder({ ...editOrder, requested_date: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+                />
               </div>
             </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="font-semibold">Vehicle Lines</label>
+                <label className="font-semibold">Baris Kendaraan</label>
                 <Button
                   size="sm"
                   variant="secondary"
                   onClick={() =>
                     setEditOrder({
                       ...editOrder,
-                      lines: [...(editOrder.lines || []), { modelId: master?.models?.[0]?.model_id || 'MOD-001', quantity: 5 }],
+                      lines: [...(editOrder.lines || []), { modelId: defaultModelId, quantity: 5 }],
                     })
                   }
                 >
-                  <Plus className="w-3 h-3" /> Add Model
+                  <Plus className="w-3 h-3" /> Tambah Model
                 </Button>
               </div>
               {(editOrder.lines || []).map((line: any, idx: number) => (
@@ -1270,7 +1914,11 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                       }}
                       className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                     >
-                      {(master?.models || []).map((m: any) => <option key={m.model_id} value={m.model_id}>{m.model_code}</option>)}
+                      {(master?.models || []).map((m: any) => (
+                        <option key={m.model_id} value={m.model_id}>
+                          {m.model_code}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="col-span-4">
@@ -1293,6 +1941,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                         type="button"
                         onClick={() => setEditOrder({ ...editOrder, lines: editOrder.lines.filter((_: any, i: number) => i !== idx) })}
                         className="p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                        aria-label="Hapus baris"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1302,28 +1951,37 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
               ))}
             </div>
             <div>
-              <label className="block font-semibold mb-1">Notes</label>
-              <input type="text" value={editOrder.notes || ''} onChange={(e) => setEditOrder({ ...editOrder, notes: e.target.value })} className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg" />
+              <label className="block font-semibold mb-1">Catatan</label>
+              <input
+                type="text"
+                value={editOrder.notes || ''}
+                onChange={(e) => setEditOrder({ ...editOrder, notes: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+              />
             </div>
-            <Button type="submit" variant="primary" className="w-full">Save Draft Order</Button>
+            <Button type="submit" variant="primary" className="w-full">
+              Simpan Perubahan
+            </Button>
           </form>
         )}
       </Modal>
 
-      <Modal open={Boolean(commentModal)} title={commentModal?.title || 'Provide Reason'} onClose={() => setCommentModal(null)}>
+      <Modal open={Boolean(commentModal)} title={commentModal?.title || 'Alasan Transisi'} onClose={() => setCommentModal(null)}>
         <form onSubmit={handleCommentSubmit} className="space-y-3 text-xs">
           <div>
-            <label className="block font-semibold mb-1">Reason / Comment</label>
+            <label className="block font-semibold mb-1">Alasan / Catatan</label>
             <textarea
               rows={3}
               required
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
-              placeholder="Document reason for this transition..."
+              placeholder="Tuliskan alasan perubahan status..."
               className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
             />
           </div>
-          <Button type="submit" variant="primary" className="w-full">Confirm Action</Button>
+          <Button type="submit" variant="primary" className="w-full">
+            Konfirmasi
+          </Button>
         </form>
       </Modal>
 

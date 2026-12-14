@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Bell,
   Boxes,
   CheckCheck,
   CheckSquare,
+  ChevronDown,
   ChevronRight,
   Database,
   Factory,
@@ -26,106 +27,132 @@ import { apiFetch } from '../../lib/api.ts';
 import { useAuth } from '../../lib/authContext.tsx';
 import { formatStatusLabel } from '../../lib/format.ts';
 import { Link, useRouter } from '../../lib/router.tsx';
-import { Modal } from '../ui/Primitives.tsx';
+import { InfoTooltip, Modal } from '../ui/Primitives.tsx';
 import { AccountSecurityPanel } from '../ui/EntityExtensions.tsx';
 
 interface NavGroup {
+  id: string;
   label: string;
   items: { label: string; to: string; icon: React.ComponentType<{ className?: string }> }[];
 }
 
 const INTERNAL_NAV: NavGroup[] = [
   {
-    label: 'Workspace',
+    id: 'workspace',
+    label: 'Ruang Kerja',
     items: [
-      { label: 'Overview', to: '/app/overview', icon: LayoutDashboard },
-      { label: 'Approvals', to: '/app/approvals', icon: CheckSquare },
-      { label: 'Reports & Benchmarks', to: '/app/reports', icon: FileSpreadsheet },
+      { label: 'Ringkasan', to: '/app/overview', icon: LayoutDashboard },
+      { label: 'Persetujuan', to: '/app/approvals', icon: CheckSquare },
+      { label: 'Laporan & Benchmark', to: '/app/reports', icon: FileSpreadsheet },
     ],
   },
   {
-    label: 'Supply Chain',
+    id: 'supply-chain',
+    label: 'Rantai Pasok',
     items: [
-      { label: 'Sales & Demand', to: '/app/demand/sales', icon: BarChart3 },
-      { label: 'Forecasts', to: '/app/demand/forecasts', icon: BarChart3 },
-      { label: 'Demand Plans & Orders', to: '/app/demand/plans', icon: BarChart3 },
-      { label: 'Suppliers & Audits', to: '/app/procurement/suppliers', icon: Users },
-      { label: 'Purchase Orders', to: '/app/procurement/purchase-orders', icon: Users },
-      { label: 'Production & Material Plan', to: '/app/production/plans', icon: Factory },
-      { label: 'Build Orders', to: '/app/production/orders', icon: Factory },
-      { label: 'Inventory & Ledger', to: '/app/inventory/balances', icon: Boxes },
-      { label: 'Receipts & Transfers', to: '/app/inventory/goods-receipts', icon: Boxes },
-      { label: 'Shipments & Delivery', to: '/app/logistics/shipments', icon: Truck },
+      { label: 'Penjualan & Permintaan', to: '/app/demand/sales', icon: BarChart3 },
+      { label: 'Forecast', to: '/app/demand/forecasts', icon: BarChart3 },
+      { label: 'Rencana & Pesanan', to: '/app/demand/plans', icon: BarChart3 },
+      { label: 'Pemasok & Penilaian', to: '/app/procurement/suppliers', icon: Users },
+      { label: 'Pembelian (PR & PO)', to: '/app/procurement/purchase-orders', icon: Users },
+      { label: 'Rencana Produksi & MRP', to: '/app/production/plans', icon: Factory },
+      { label: 'Order Produksi', to: '/app/production/orders', icon: Factory },
+      { label: 'Stok & Buku Stok', to: '/app/inventory/balances', icon: Boxes },
+      { label: 'Penerimaan & Transfer', to: '/app/inventory/goods-receipts', icon: Boxes },
+      { label: 'Logistik & Pengiriman', to: '/app/logistics/shipments', icon: Truck },
     ],
   },
   {
-    label: 'Governance',
+    id: 'governance',
+    label: 'Tata Kelola',
     items: [
-      { label: 'Data & Imports', to: '/app/data/sources', icon: Database },
-      { label: 'Administration', to: '/app/admin/users', icon: Settings },
+      { label: 'Data & Impor', to: '/app/data/sources', icon: Database },
+      { label: 'Administrasi', to: '/app/admin/users', icon: Settings },
+      { label: 'Log Audit', to: '/app/admin/audit-logs', icon: ShieldCheck },
     ],
   },
 ];
 
 const SEGMENT_LABELS: Record<string, string> = {
-  app: 'Workspace',
-  overview: 'Overview',
-  approvals: 'Approvals',
-  reports: 'Reports',
-  profile: 'Profile & Security',
-  demand: 'Demand',
-  sales: 'Sales Disclosures',
-  'regional-analysis': 'Regional Analysis',
-  forecasts: 'Forecasts',
-  plans: 'Plans',
-  'dealer-orders': 'Dealer Orders',
-  procurement: 'Procurement',
-  suppliers: 'Suppliers',
-  assessments: 'Assessments',
-  'corrective-actions': 'Corrective Actions',
-  'purchase-requests': 'Purchase Requests',
-  'purchase-orders': 'Purchase Orders',
-  confirmations: 'Confirmations',
-  receipts: 'Receipts',
-  production: 'Production',
-  factories: 'Factories',
-  'capacity-scenarios': 'Capacity Scenarios',
-  bom: 'Bills of Material',
-  'mrp-runs': 'MRP Runs',
-  shortages: 'Shortages',
-  orders: 'Build Orders',
-  inventory: 'Inventory',
-  warehouses: 'Warehouses',
-  balances: 'Balances',
-  ledger: 'Ledger',
-  'goods-receipts': 'Goods Receipts',
-  'goods-issues': 'Goods Issues',
-  transfers: 'Transfers',
-  'stock-policies': 'Stock Policies',
-  alerts: 'Alerts',
-  'dealer-stock-swap': 'Dealer Stock Swap',
-  logistics: 'Logistics',
-  allocations: 'Allocations',
-  shipments: 'Shipments',
-  'route-scenarios': 'Route Scenarios',
-  tracking: 'Tracking',
-  pod: 'Proof of Delivery',
-  data: 'Data Governance',
-  sources: 'Sources',
-  imports: 'Imports',
-  quality: 'Data Quality',
-  lineage: 'Lineage',
-  parameters: 'Parameters',
-  admin: 'Administration',
-  users: 'Users',
-  roles: 'Roles',
-  'master-data': 'Master Data',
-  'workflow-settings': 'Workflow Policies',
-  'audit-logs': 'Audit Logs',
-  'system-settings': 'System Settings',
-  traceability: 'Traceability',
-  'industry-benchmark': 'Industry Benchmarks',
+  app: 'Ruang Kerja',
+  overview: 'Ringkasan',
+  approvals: 'Persetujuan',
+  reports: 'Laporan & Benchmark',
+  profile: 'Profil & Keamanan',
+  demand: 'Permintaan',
+  sales: 'Penjualan',
+  'regional-analysis': 'Analisis Wilayah',
+  forecasts: 'Forecast',
+  plans: 'Rencana',
+  'dealer-orders': 'Pesanan Dealer',
+  procurement: 'Pengadaan',
+  suppliers: 'Pemasok',
+  assessments: 'Penilaian',
+  'corrective-actions': 'Tindakan Perbaikan',
+  'purchase-requests': 'PR',
+  'purchase-orders': 'PO',
+  confirmations: 'Konfirmasi',
+  receipts: 'Penerimaan',
+  production: 'Produksi',
+  factories: 'Pabrik',
+  'capacity-scenarios': 'Kapasitas',
+  bom: 'BOM',
+  'mrp-runs': 'MRP',
+  shortages: 'Kekurangan Material',
+  orders: 'Order Produksi',
+  inventory: 'Persediaan',
+  warehouses: 'Gudang',
+  balances: 'Saldo Stok',
+  ledger: 'Buku Stok',
+  'goods-receipts': 'GRN',
+  'goods-issues': 'Pengeluaran Barang',
+  transfers: 'Transfer',
+  'stock-policies': 'Kebijakan Stok',
+  alerts: 'Peringatan',
+  'dealer-stock-swap': 'Pertukaran Stok Dealer',
+  logistics: 'Logistik',
+  allocations: 'Alokasi',
+  shipments: 'Pengiriman',
+  'route-scenarios': 'Rute',
+  tracking: 'Pelacakan',
+  pod: 'POD',
+  data: 'Data & Impor',
+  sources: 'Sumber Data',
+  imports: 'Impor',
+  quality: 'Kualitas Data',
+  lineage: 'Jejak Data',
+  parameters: 'Parameter',
+  admin: 'Administrasi',
+  users: 'Pengguna',
+  roles: 'Peran',
+  'master-data': 'Data Master',
+  'workflow-settings': 'Kebijakan Alur Kerja',
+  'audit-logs': 'Log Audit',
+  'system-settings': 'Pengaturan Sistem',
+  traceability: 'Ketertelusuran',
+  'industry-benchmark': 'Benchmark Industri',
 };
+
+const NAV_ROUTE_ALIASES: Record<string, string[]> = {
+  '/app/data/sources': ['/app/data/'],
+  '/app/admin/users': ['/app/admin/roles', '/app/admin/master-data', '/app/admin/workflow-settings', '/app/admin/system-settings'],
+  '/app/demand/sales': ['/app/demand/regional-analysis'],
+  '/app/demand/plans': ['/app/demand/dealer-orders'],
+  '/app/procurement/suppliers': ['/app/procurement/assessments', '/app/procurement/corrective-actions'],
+  '/app/procurement/purchase-orders': ['/app/procurement/purchase-requests', '/app/procurement/confirmations', '/app/procurement/receipts'],
+  '/app/production/plans': ['/app/production/factories', '/app/production/capacity-scenarios', '/app/production/bom', '/app/production/mrp-runs', '/app/production/shortages'],
+  '/app/inventory/balances': ['/app/inventory/ledger', '/app/inventory/warehouses', '/app/inventory/stock-policies', '/app/inventory/alerts'],
+  '/app/inventory/goods-receipts': ['/app/inventory/goods-issues', '/app/inventory/transfers', '/app/inventory/dealer-stock-swap'],
+  '/app/logistics/shipments': ['/app/logistics/allocations', '/app/logistics/route-scenarios', '/app/logistics/tracking', '/app/logistics/pod'],
+};
+
+function isRouteActive(pathname: string, to: string): boolean {
+  return (
+    pathname === to ||
+    (to !== '/app/overview' && pathname.startsWith(to.split('/').slice(0, 4).join('/'))) ||
+    (NAV_ROUTE_ALIASES[to] ?? []).some((routePrefix) => pathname.startsWith(routePrefix))
+  );
+}
 
 function buildBreadcrumbs(pathname: string) {
   const parts = pathname.split('/').filter(Boolean);
@@ -144,6 +171,16 @@ function buildBreadcrumbs(pathname: string) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, logout, hasPermission } = useAuth();
   const { pathname, navigate } = useRouter();
+  const activeNavGroup =
+    pathname.startsWith('/app/data/') || pathname.startsWith('/app/admin/')
+      ? INTERNAL_NAV[2]
+      : ['/app/demand/', '/app/procurement/', '/app/production/', '/app/inventory/', '/app/logistics/'].some(
+            (routePrefix) => pathname.startsWith(routePrefix)
+          )
+        ? INTERNAL_NAV[1]
+        : INTERNAL_NAV[0];
+
+  const [expandedGroups, setExpandedGroups] = useState<string[]>(() => [activeNavGroup?.id ?? INTERNAL_NAV[0].id]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchQ, setSearchQ] = useState('');
@@ -155,6 +192,38 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   >([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const notifContainerRef = useRef<HTMLDivElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!activeNavGroup) return;
+    setExpandedGroups((current) =>
+      current.includes(activeNavGroup.id) ? current : [...current, activeNavGroup.id]
+    );
+  }, [activeNavGroup]);
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setSearchResults([]);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNotifOpen(false);
+        setSearchResults([]);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   const loadNotifications = () => {
     apiFetch<typeof notifs>('/notifications').then(setNotifs).catch(() => {});
@@ -188,7 +257,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (to.startsWith('/app/inventory')) return hasPermission('inventory.read');
     if (to.startsWith('/app/logistics')) return hasPermission('logistics.read');
     if (to.startsWith('/app/data')) return hasPermission('data.read');
-    if (to.startsWith('/app/admin')) return hasPermission('admin.users', 'audit.read');
+    if (to === '/app/admin/audit-logs') return hasPermission('admin.users', 'audit.read');
+    if (to.startsWith('/app/admin')) return hasPermission('admin.users');
     return true;
   };
 
@@ -217,40 +287,66 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const renderSidebarContent = (compact = false) => (
     <div className="flex flex-col h-full bg-white border-r border-[#E2E8F0]">
-      <div className={`h-16 border-b border-[#EEF2F6] flex items-center ${compact ? 'justify-center px-2' : 'justify-between px-5'}`}>
+      <div
+        className={`h-14 border-b border-[#EEF2F6] flex items-center ${
+          compact ? 'justify-center px-2' : 'justify-between px-4'
+        }`}
+      >
         <Link to="/app/overview" className="flex items-center gap-2.5" onClick={() => setSidebarOpen(false)}>
-          <div className="w-8 h-8 rounded-lg bg-[#3979C9] text-white flex items-center justify-center font-bold text-sm font-display shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-[#3979C9] text-white flex items-center justify-center font-bold text-xs font-display shrink-0">
             sn
           </div>
           {!compact && (
-            <div className="min-w-0">
-              <div className="font-display font-bold text-[15px] tracking-[-0.02em] text-[#0F172A] leading-none">
-                scmnexus.
-              </div>
-              <div className="text-[11px] text-[#64748B] mt-0.5 truncate">Supply Chain Portal</div>
-            </div>
+            <span className="font-display font-bold text-[15px] tracking-[-0.02em] text-[#0F172A] leading-none">
+              scmnexus<span className="text-[#3979C9]">.</span>
+            </span>
           )}
         </Link>
-        <button type="button" className="lg:hidden p-1 text-[#475569]" onClick={() => setSidebarOpen(false)} aria-label="Close navigation">
+        <button
+          type="button"
+          className="lg:hidden p-1 text-[#475569]"
+          onClick={() => setSidebarOpen(false)}
+          aria-label="Tutup navigasi"
+        >
           <X className="w-5 h-5" />
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+      <nav className="flex-1 overflow-y-auto px-2.5 py-3.5 space-y-4">
         {INTERNAL_NAV.map((group) => {
           const visibleItems = group.items.filter((i) => canSeeRoute(i.to));
           if (!visibleItems.length) return null;
           return (
-            <div key={group.label}>
+            <div key={group.id}>
               {!compact && (
-                <div className="px-2.5 mb-1.5 text-xs font-medium text-[#64748B]">
-                  {group.label}
-                </div>
+                <button
+                  type="button"
+                  aria-expanded={expandedGroups.includes(group.id)}
+                  aria-controls={`nav-group-${group.id}`}
+                  onClick={() =>
+                    setExpandedGroups((current) =>
+                      current.includes(group.id)
+                        ? current.filter((id) => id !== group.id)
+                        : [...current, group.id]
+                    )
+                  }
+                  className="w-full flex items-center justify-between px-2.5 py-1 mb-1 rounded-md text-left text-[11px] uppercase tracking-wider font-semibold text-[#94A3B8] hover:text-[#475569] cursor-pointer"
+                >
+                  <span>{group.label}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      expandedGroups.includes(group.id) ? '' : '-rotate-90'
+                    }`}
+                  />
+                </button>
               )}
-              <div className="space-y-0.5">
+              <div
+                id={`nav-group-${group.id}`}
+                className={`space-y-0.5 ${!compact && !expandedGroups.includes(group.id) ? 'hidden' : ''}`}
+              >
                 {visibleItems.map((item) => {
                   const Icon = item.icon;
-                  const active = pathname === item.to || (item.to !== '/app/overview' && pathname.startsWith(item.to.split('/').slice(0, 4).join('/')));
+                  const active = isRouteActive(pathname, item.to);
                   return (
                     <Link
                       key={item.to}
@@ -274,7 +370,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         })}
       </nav>
 
-      <div className="p-3.5 border-t border-[#EEF2F6] bg-[#F8FAFC]">
+      <div className="p-3 border-t border-[#EEF2F6] bg-[#F8FAFC]">
         {!compact && (
           <>
             <Link to="/app/profile" className="block text-xs font-semibold text-[#0F172A] truncate hover:text-[#3979C9]">
@@ -283,28 +379,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="text-[11px] text-[#64748B] mt-0.5 truncate">{user?.roleName || user?.roleCode}</div>
           </>
         )}
-        <div className={`${compact ? 'flex flex-col gap-1.5' : 'mt-3 flex items-center gap-2'}`}>
+        <div className={`${compact ? 'flex flex-col gap-1.5' : 'mt-2.5 flex items-center gap-2'}`}>
           <button
             type="button"
-            title="Account & Security"
+            title="Akun & Keamanan"
             onClick={() => {
               setSidebarOpen(false);
               setAccountOpen(true);
             }}
             className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E4D8C] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#EDF2FA] cursor-pointer"
           >
-            <UserCog className="w-3.5 h-3.5" /> {!compact && 'Account'}
+            <UserCog className="w-3.5 h-3.5" /> {!compact && 'Akun'}
           </button>
           <button
             type="button"
-            title="Sign out"
+            title="Keluar"
             onClick={async () => {
               await logout();
               navigate('/login');
             }}
             className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F1F5F9] cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" /> {!compact && 'Sign out'}
+            <LogOut className="w-3.5 h-3.5" /> {!compact && 'Keluar'}
           </button>
         </div>
       </div>
@@ -313,25 +409,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#F4F7FC] flex">
-      <aside className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${sidebarCollapsed ? 'w-20' : 'w-64'}`}>
+      <aside
+        className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${
+          sidebarCollapsed ? 'w-16' : 'w-60'
+        }`}
+      >
         {renderSidebarContent(sidebarCollapsed)}
       </aside>
 
       {sidebarOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-64 h-full">{renderSidebarContent(false)}</div>
+          <div className="w-60 h-full">{renderSidebarContent(false)}</div>
           <div className="flex-1 bg-[#0F172A]/40" onClick={() => setSidebarOpen(false)} />
         </div>
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-14 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 flex-1 max-w-md">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-1.5 text-[#0F172A] border border-[#CBD5E1] rounded-lg"
-              aria-label="Open navigation"
+              className="lg:hidden p-1.5 text-[#0F172A] border border-[#CBD5E1] rounded-lg cursor-pointer"
+              aria-label="Buka navigasi"
             >
               <Menu className="w-4 h-4" />
             </button>
@@ -340,20 +440,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
               aria-expanded={!sidebarCollapsed}
-              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label={sidebarCollapsed ? 'Perluas menu samping' : 'Ciutkan menu samping'}
               className="hidden lg:inline-flex p-1.5 text-[#475569] hover:text-[#0F172A] border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] cursor-pointer"
             >
               {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
             </button>
 
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-2.5" />
+            <div ref={searchContainerRef} className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-2.5" />
               <input
                 type="search"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Search plans, purchase orders, builds, or shipments..."
-                className="w-full pl-9 pr-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-[#F8FAFC] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3979C9]"
+                placeholder="Cari dokumen, PO, order, atau pengiriman..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3979C9]/25 focus:border-[#3979C9]"
               />
               {searchResults.length > 0 && (
                 <div className="absolute left-0 right-0 top-10 bg-white border border-[#E2E8F0] rounded-xl shadow-lg z-40 divide-y divide-[#EEF2F6] max-h-64 overflow-y-auto">
@@ -372,7 +472,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         <span className="font-mono font-semibold text-[#1E4D8C]">{r.code}</span>
                         <span className="ml-2 text-[#0F172A]">{r.title}</span>
                       </div>
-                      <span className="text-[11px] font-medium text-[#64748B] shrink-0">{formatStatusLabel(r.status)}</span>
+                      <span className="text-[11px] font-medium text-[#64748B] shrink-0">
+                        {formatStatusLabel(r.status)}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -385,12 +487,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {user?.email}
             </Link>
 
-            <div className="relative">
+            <div ref={notifContainerRef} className="relative">
               <button
                 type="button"
                 onClick={() => setNotifOpen(!notifOpen)}
                 className="relative p-2 rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#0F172A] cursor-pointer"
-                aria-label="Notifications"
+                aria-label="Notifikasi"
               >
                 <Bell className="w-4 h-4" />
                 {unreadCount > 0 && (
@@ -403,7 +505,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {notifOpen && (
                 <div className="absolute right-0 mt-2 w-80 bg-white border border-[#E2E8F0] rounded-xl shadow-lg z-40">
                   <div className="px-4 py-2.5 border-b border-[#EEF2F6] flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#0F172A]">Notifications ({unreadCount} unread)</span>
+                    <span className="text-xs font-semibold text-[#0F172A]">Notifikasi ({unreadCount})</span>
                     <div className="flex items-center gap-2">
                       {unreadCount > 0 && (
                         <button
@@ -411,24 +513,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           onClick={markAllRead}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3979C9] hover:underline cursor-pointer"
                         >
-                          <CheckCheck className="w-3 h-3" /> Mark all read
+                          <CheckCheck className="w-3 h-3" /> Tandai dibaca
                         </button>
                       )}
-                      <button type="button" onClick={() => setNotifOpen(false)} className="text-xs text-[#64748B] hover:text-[#0F172A] cursor-pointer">
-                        Close
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        className="text-xs text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                      >
+                        Tutup
                       </button>
                     </div>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-[#EEF2F6]">
                     {notifs.length === 0 ? (
-                      <div className="p-4 text-xs text-[#64748B] text-center">No notifications.</div>
+                      <div className="p-4 text-xs text-[#64748B] text-center">Belum ada notifikasi.</div>
                     ) : (
                       notifs.map((n) => (
                         <button
                           key={n.notification_id}
                           type="button"
                           onClick={() => markRead(n.notification_id, n.target_route)}
-                          className={`w-full text-left px-4 py-2.5 hover:bg-[#F8FAFC] cursor-pointer ${n.is_read === 0 ? 'bg-[#EFF6FF]/60' : ''}`}
+                          className={`w-full text-left px-4 py-2.5 hover:bg-[#F8FAFC] cursor-pointer ${
+                            n.is_read === 0 ? 'bg-[#EFF6FF]/60' : ''
+                          }`}
                         >
                           <div className="text-xs font-semibold text-[#0F172A]">{n.title}</div>
                           <div className="text-[11px] text-[#475569] mt-0.5">{n.message}</div>
@@ -442,8 +550,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <div className="bg-[#F8FAFC] border-b border-[#E2E8F0] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-[#64748B] flex-wrap">
+        <div className="bg-[#F8FAFC] border-b border-[#E2E8F0] px-4 sm:px-6 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+          <nav aria-label="Jejak navigasi" className="flex items-center gap-1 text-[#64748B] flex-wrap">
             {breadcrumbs.map((crumb, idx) => (
               <React.Fragment key={`${crumb.to}-${idx}`}>
                 {idx > 0 && <ChevronRight className="w-3 h-3 text-[#CBD5E1] shrink-0" />}
@@ -457,18 +565,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </React.Fragment>
             ))}
           </nav>
-          <div className="flex items-center gap-1.5 text-[#475569]">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#3979C9] shrink-0" />
-            <span>
-              Conceptual prototype · Public Toyota disclosures, industry benchmarks, and synthetic workflows remain strictly separated.
-            </span>
-          </div>
+          <span className="inline-flex items-center gap-1 text-[#64748B] shrink-0">
+            <span>Info data</span>
+            <InfoTooltip
+              title="Pemisahan Asal Data"
+              content="Data publik Toyota, benchmark industri OICA, input operasional/CRUD pengguna, dan transaksi simulasi dicatat dengan tag asal data terpisah."
+              placement="bottom"
+            />
+          </span>
         </div>
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
 
-      <Modal open={accountOpen} title="Account, Security & Active Sessions" onClose={() => setAccountOpen(false)}>
+      <Modal open={accountOpen} title="Akun & Keamanan" onClose={() => setAccountOpen(false)}>
         <AccountSecurityPanel />
       </Modal>
     </div>
