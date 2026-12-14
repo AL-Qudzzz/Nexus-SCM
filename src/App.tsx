@@ -36,8 +36,13 @@ function ForbiddenView({ target }: { target: string }) {
   const { navigate } = useRouter();
   return (
     <div className="max-w-lg mx-auto mt-12 space-y-4">
-      <AlertBanner tone="error" message="Access Restricted: Your active role does not hold permission for this workspace." />
-      <Button variant="primary" onClick={() => navigate(target)}>Return to Authorized Workspace</Button>
+      <AlertBanner
+        tone="error"
+        message="Akses dibatasi: peran aktif Anda tidak memiliki izin untuk membuka halaman ini."
+      />
+      <Button variant="primary" onClick={() => navigate(target)}>
+        Kembali ke Ruang Kerja
+      </Button>
     </div>
   );
 }
@@ -49,7 +54,7 @@ function RedirectTo({ to }: { to: string }) {
   }, [navigate, to]);
   return (
     <div className="min-h-screen bg-[#F4F7FC] flex items-center justify-center">
-      <LoadingState label="Redirecting to workspace..." />
+      <LoadingState label="Mengarahkan ke ruang kerja..." />
     </div>
   );
 }
@@ -68,7 +73,6 @@ function AppRouterView() {
   const { pathname } = useRouter();
   const { user, loading, hasPermission } = useAuth();
 
-  // Public routes
   if (pathname === '/' || pathname === '') return <PublicLandingPage />;
   if (pathname === '/about') return <AboutPage />;
   if (pathname === '/access') return <AccessGuidePage />;
@@ -79,7 +83,7 @@ function AppRouterView() {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F4F7FC] flex items-center justify-center">
-        <LoadingState label="Verifying authenticated session..." />
+        <LoadingState label="Memverifikasi sesi..." />
       </div>
     );
   }
@@ -90,18 +94,17 @@ function AppRouterView() {
     }
     return (
       <div className="min-h-screen bg-[#F4F7FC] p-6">
-        <NotFoundPage fallbackRoute="/" fallbackLabel="Return to Homepage" />
+        <NotFoundPage fallbackRoute="/" fallbackLabel="Kembali ke Beranda" />
       </div>
     );
   }
 
-  // Supplier Portal Route Isolation
   if (pathname.startsWith('/supplier')) {
     if (user.roleCode !== 'SUPPLIER_PORTAL_USER') {
       return <RedirectTo to="/app/overview" />;
     }
     let content: React.ReactNode = (
-      <NotFoundPage fallbackRoute="/supplier/dashboard" fallbackLabel="Return to Supplier Dashboard" />
+      <NotFoundPage fallbackRoute="/supplier/dashboard" fallbackLabel="Kembali ke Portal Pemasok" />
     );
     const poMatch =
       matchRoute('/supplier/purchase-orders/:id', pathname) ||
@@ -124,7 +127,6 @@ function AppRouterView() {
     return <SupplierPortalShell>{content}</SupplierPortalShell>;
   }
 
-  // Internal Workspace Route Isolation
   if (pathname.startsWith('/app')) {
     if (user.roleCode === 'SUPPLIER_PORTAL_USER') {
       return <RedirectTo to="/supplier/dashboard" />;
@@ -151,7 +153,7 @@ function AppRouterView() {
     const reportSectionMatch = matchRoute('/app/reports/:section', pathname);
 
     let view: React.ReactNode = (
-      <NotFoundPage fallbackRoute="/app/overview" fallbackLabel="Return to Overview" />
+      <NotFoundPage fallbackRoute="/app/overview" fallbackLabel="Kembali ke Ringkasan" />
     );
 
     if (pathname === '/app/overview' || pathname === '/app') {
@@ -164,7 +166,7 @@ function AppRouterView() {
       view = hasPermission('reports.read') ? <ReportsAndOicaPage /> : <ForbiddenView target="/app/overview" />;
     } else if (reportSectionMatch && REPORT_SECTIONS.has(reportSectionMatch.section)) {
       view = hasPermission('reports.read') ? (
-        <ReportsAndOicaPage focusSection={reportSectionMatch.section} />
+        <ReportsAndOicaPage initialSection={reportSectionMatch.section} />
       ) : (
         <ForbiddenView target="/app/overview" />
       );
@@ -391,26 +393,34 @@ function AppRouterView() {
     } else if (pathname === '/app/data/parameters') {
       view = hasPermission('data.read') ? <DataGovernancePage initialSection="parameters" /> : <ForbiddenView target="/app/overview" />;
     } else if (pathname === '/app/admin' || pathname === '/app/admin/users') {
-      view = hasPermission('admin.users', 'audit.read') ? (
+      view = hasPermission('admin.users') ? (
         <AdminPage initialSection="users" />
+      ) : hasPermission('audit.read') ? (
+        <RedirectTo to="/app/admin/audit-logs" />
       ) : (
         <ForbiddenView target="/app/overview" />
       );
     } else if (pathname === '/app/admin/roles') {
-      view = hasPermission('admin.users', 'audit.read') ? (
+      view = hasPermission('admin.users') ? (
         <AdminPage initialSection="roles" />
+      ) : hasPermission('audit.read') ? (
+        <RedirectTo to="/app/admin/audit-logs" />
       ) : (
         <ForbiddenView target="/app/overview" />
       );
     } else if (pathname === '/app/admin/master-data') {
-      view = hasPermission('admin.users', 'audit.read') ? (
+      view = hasPermission('admin.users') ? (
         <AdminPage initialSection="master-data" />
+      ) : hasPermission('audit.read') ? (
+        <RedirectTo to="/app/admin/audit-logs" />
       ) : (
         <ForbiddenView target="/app/overview" />
       );
     } else if (pathname === '/app/admin/workflow-settings') {
-      view = hasPermission('admin.users', 'audit.read') ? (
+      view = hasPermission('admin.users') ? (
         <AdminPage initialSection="workflow-settings" />
+      ) : hasPermission('audit.read') ? (
+        <RedirectTo to="/app/admin/audit-logs" />
       ) : (
         <ForbiddenView target="/app/overview" />
       );
@@ -421,8 +431,10 @@ function AppRouterView() {
         <ForbiddenView target="/app/overview" />
       );
     } else if (pathname === '/app/admin/system-settings') {
-      view = hasPermission('admin.users', 'audit.read') ? (
+      view = hasPermission('admin.users') ? (
         <AdminPage initialSection="system-settings" />
+      ) : hasPermission('audit.read') ? (
+        <RedirectTo to="/app/admin/audit-logs" />
       ) : (
         <ForbiddenView target="/app/overview" />
       );
@@ -435,7 +447,7 @@ function AppRouterView() {
     <div className="min-h-screen bg-[#F4F7FC] p-6">
       <NotFoundPage
         fallbackRoute={user.roleCode === 'SUPPLIER_PORTAL_USER' ? '/supplier/dashboard' : '/app/overview'}
-        fallbackLabel="Return to Workspace"
+        fallbackLabel="Kembali ke Ruang Kerja"
       />
     </div>
   );

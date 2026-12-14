@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -20,23 +20,25 @@ import {
   FileUp,
   GitBranch,
   KeyRound,
+  Lock,
   Play,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Settings,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { apiDownload, apiFetch, ApiError } from '../lib/api.ts';
 import { useAuth } from '../lib/authContext.tsx';
-import { formatDomainToken, formatStatusLabel } from '../lib/format.ts';
+import { formatDomainToken, formatNumber, formatStatusLabel } from '../lib/format.ts';
 import { Link } from '../lib/router.tsx';
 import {
   AlertBanner,
   Button,
   Card,
   EmptyState,
+  InfoTooltip,
   KpiCard,
   LoadingState,
   Modal,
@@ -44,85 +46,159 @@ import {
   ProvenanceBadge,
   StatusBadge,
 } from '../components/ui/Primitives.tsx';
-import { TraceabilityModal } from '../components/ui/EntityExtensions.tsx';
+import { ConfirmModal, TraceabilityModal } from '../components/ui/EntityExtensions.tsx';
+
+const FALLBACK_REGION_CODES = ['GLOBAL', 'JAPAN', 'OUTSIDE_JAPAN', 'NORTH_AMERICA', 'EUROPE', 'ASIA', 'CHINA'];
+
+const WAREHOUSE_TYPES = [
+  { value: 'RAW_MATERIAL', label: 'Bahan Baku' },
+  { value: 'FINISHED_GOODS', label: 'Kendaraan Jadi' },
+  { value: 'DEALER', label: 'Gudang Dealer' },
+  { value: 'MIXED', label: 'Campuran' },
+];
+
+type MasterEntityType = 'MODEL' | 'PART' | 'WAREHOUSE' | 'FACTORY' | 'DEALER' | 'CARRIER' | 'SUPPLIER';
+const MASTER_ENTITY_TABS: MasterEntityType[] = ['MODEL', 'PART', 'WAREHOUSE', 'FACTORY', 'DEALER', 'CARRIER', 'SUPPLIER'];
+
+function formatAxisCompact(v: number): string {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)} jt`;
+  if (v >= 1_000) return `${Math.round(v / 1_000)} rb`;
+  return String(v);
+}
 
 export function OverviewPage() {
   const { user } = useAuth();
   const [data, setData] = useState<any>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const [reloadCount, setReloadCount] = useState(0);
 
   useEffect(() => {
-    apiFetch('/overview').then(setData).catch((e) => setError(e.message));
-  }, []);
+    let isCurrent = true;
+    setError(false);
+    apiFetch('/overview')
+      .then((result) => {
+        if (isCurrent) setData(result);
+      })
+      .catch(() => {
+        if (isCurrent) setError(true);
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [reloadCount]);
 
-  if (error) return <AlertBanner tone="error" message={error} />;
-  if (!data) return <LoadingState />;
+  if (error) {
+    return (
+      <div className="max-w-2xl">
+        <AlertBanner tone="error" message="Ringkasan gagal dimuat. Periksa koneksi lalu coba lagi." />
+        <Button onClick={() => setReloadCount((count) => count + 1)}>
+          <RefreshCw className="w-4 h-4" /> Coba lagi
+        </Button>
+      </div>
+    );
+  }
+  if (!data) return <LoadingState label="Memuat ringkasan..." />;
+
+  const liveOps = data.liveOperations || {};
+  const manualEntriesCount = (liveOps.manualSupplyFactsCount ?? 0) + (liveOps.manualBenchmarksCount ?? 0);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Supply Chain Overview"
-        subtitle={`Workspace for ${user?.displayName} · ${user?.roleName || user?.roleCode}`}
+        title="Ringkasan Rantai Pasok"
+        subtitle={`${user?.displayName || 'Pengguna'} · ${user?.roleName || user?.roleCode || 'Tim SCM'}`}
+        help="Menyatukan indikator penjualan/produksi terbaru, agregasi transaksi operasional langsung (produksi, GRN, pemenuhan dealer, pengiriman), serta antrean persetujuan dan peringatan."
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
-        <KpiCard
-          label="Monthly Global Sales"
-          value={(data.kpis.latestGlobalSales?.value ?? 0).toLocaleString()}
-          meta={`${data.kpis.latestGlobalSales?.period_code} · YoY ${data.kpis.latestGlobalSales?.yoy_rate}%`}
-          provenance="REAL_PUBLIC"
-          tone="blue"
-        />
-        <KpiCard
-          label="Global Production"
-          value={(data.kpis.latestGlobalProduction?.value ?? 0).toLocaleString()}
-          meta={`${data.kpis.latestGlobalProduction?.period_code} · YoY ${data.kpis.latestGlobalProduction?.yoy_rate}%`}
-          provenance="REAL_PUBLIC"
-        />
-        <KpiCard
-          label="Pending Approvals"
-          value={data.kpis.pendingApprovals}
-          meta="Awaiting review"
-          tone={data.kpis.pendingApprovals > 0 ? 'amber' : 'emerald'}
-        />
-        <KpiCard
-          label="Stock Alerts"
-          value={data.kpis.openStockAlerts}
-          meta="Below reorder point"
-          tone={data.kpis.openStockAlerts > 0 ? 'crimson' : 'emerald'}
-        />
-        <KpiCard
-          label="Material Shortages"
-          value={data.kpis.unlinkedMrpShortages}
-          meta="Awaiting purchase request"
-          tone={data.kpis.unlinkedMrpShortages > 0 ? 'crimson' : 'emerald'}
-        />
-        <KpiCard
-          label="Active Shipments"
-          value={data.kpis.activeShipments}
-          meta="Ready or in transit"
-          tone="blue"
-        />
-      </div>
+      <section aria-labelledby="overview-market-heading" className="space-y-3">
+        <h2 id="overview-market-heading" className="text-xs uppercase tracking-wider font-semibold text-[#64748B]">
+          Pasar & Pasok
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <KpiCard
+            label="Penjualan Global Terbaru"
+            value={formatNumber(data.kpis.latestGlobalSales?.value ?? 0)}
+            meta={`${data.kpis.latestGlobalSales?.period_code ?? '—'}${data.kpis.latestGlobalSales?.yoy_rate != null ? ` · YoY ${data.kpis.latestGlobalSales.yoy_rate}%` : ''}`}
+            provenance={data.kpis.latestGlobalSales?.data_status ?? 'SYNTHETIC'}
+            tone="blue"
+          />
+          <KpiCard
+            label="Produksi Global Terbaru"
+            value={formatNumber(data.kpis.latestGlobalProduction?.value ?? 0)}
+            meta={`${data.kpis.latestGlobalProduction?.period_code ?? '—'}${data.kpis.latestGlobalProduction?.yoy_rate != null ? ` · YoY ${data.kpis.latestGlobalProduction.yoy_rate}%` : ''}`}
+            provenance={data.kpis.latestGlobalProduction?.data_status ?? 'SYNTHETIC'}
+          />
+          <KpiCard
+            label="Realisasi Produksi"
+            value={`${liveOps.productionAttainmentPct ?? 0}%`}
+            meta={`${formatNumber(liveOps.productionCompletedQty ?? 0)} / ${formatNumber(liveOps.productionPlannedQty ?? 0)} unit · GRN FG ${formatNumber(liveOps.fgGrnPostedQty ?? 0)}`}
+            help="Persentase unit selesai terhadap rencana pada Order Produksi aktif, beserta total kendaraan jadi yang telah melalui GRN gudang."
+            provenance="LIVE_OPERATIONAL"
+            tone="emerald"
+          />
+          <KpiCard
+            label="Pemenuhan Dealer"
+            value={`${liveOps.dealerFulfillmentPct ?? 0}%`}
+            meta={`${formatNumber(liveOps.dealerOrdersFulfilledQty ?? 0)} / ${formatNumber(liveOps.dealerOrdersTotalQty ?? 0)} unit · POD ${formatNumber(liveOps.podDeliveredQty ?? 0)}`}
+            help="Rasio pemenuhan pesanan dealer terhadap total permintaan serta total unit diterima pada bukti terima (POD)."
+            provenance="LIVE_OPERATIONAL"
+            tone="blue"
+          />
+        </div>
+      </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <Card title="Attention Queue" subtitle="Pending approvals and active inventory alerts" className="lg:col-span-7">
+      <section aria-labelledby="overview-ops-heading" className="space-y-3">
+        <h2 id="overview-ops-heading" className="text-xs uppercase tracking-wider font-semibold text-[#64748B]">
+          Status Operasional & Antrean
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <KpiCard
+            label="Persetujuan Menunggu"
+            value={formatNumber(data.kpis.pendingApprovals ?? 0)}
+            meta="Perlu ditinjau"
+            tone={data.kpis.pendingApprovals > 0 ? 'amber' : 'emerald'}
+          />
+          <KpiCard
+            label="Peringatan Stok"
+            value={formatNumber(data.kpis.openStockAlerts ?? 0)}
+            meta={`Tersedia ${formatNumber(liveOps.totalInventoryAvailable ?? 0)} / Fisik ${formatNumber(liveOps.totalInventoryOnHand ?? 0)}`}
+            help="Jumlah peringatan stok aktif di bawah titik pemesanan ulang (ROP) beserta saldo tersedia lintas gudang."
+            tone={data.kpis.openStockAlerts > 0 ? 'crimson' : 'emerald'}
+          />
+          <KpiCard
+            label="Kekurangan Material"
+            value={formatNumber(data.kpis.unlinkedMrpShortages ?? 0)}
+            meta={`PO diterima ${formatNumber(liveOps.poReceivedQty ?? 0)} / ${formatNumber(liveOps.poOrderedQty ?? 0)}`}
+            help="Kekurangan komponen dari perhitungan MRP yang belum ditautkan ke Permintaan Pembelian (PR)."
+            tone={data.kpis.unlinkedMrpShortages > 0 ? 'crimson' : 'emerald'}
+          />
+          <KpiCard
+            label="Pengiriman Aktif"
+            value={formatNumber(data.kpis.activeShipments ?? 0)}
+            meta={`Entri CRUD: ${formatNumber(manualEntriesCount)}`}
+            help="Pengiriman berstatus siap kirim atau dalam perjalanan, serta jumlah data penjualan & benchmark yang diinput via CRUD."
+            tone="blue"
+          />
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <Card title="Perlu Ditindaklanjuti" className="lg:col-span-7">
           {data.attentionQueue.length === 0 ? (
-            <EmptyState title="Queue is clear" description="All approvals and critical inventory alerts have been addressed." />
+            <EmptyState title="Tidak ada antrean mendesak" description="Belum ada persetujuan atau peringatan stok terbuka." />
           ) : (
             <div className="divide-y divide-[#EEF2F6]">
               {data.attentionQueue.map((item: any) => (
-                <div key={item.id} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2.5">
+                <div key={item.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-xs font-semibold text-[#0F172A]">{item.reference}</span>
-                      <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
                       <StatusBadge status={item.status} />
                     </div>
-                    <p className="text-xs text-[#64748B] mt-0.5">{formatDomainToken(item.type)}</p>
+                    <p className="text-[11px] text-[#64748B] mt-0.5">{formatDomainToken(item.type)}</p>
                   </div>
                   <Link to={item.targetRoute} className="text-xs font-semibold text-[#3979C9] hover:underline whitespace-nowrap">
-                    Review →
+                    Tinjau →
                   </Link>
                 </div>
               ))}
@@ -130,20 +206,26 @@ export function OverviewPage() {
           )}
         </Card>
 
-        <Card title="Recent Activity" subtitle="Latest logged state transitions and stock postings" className="lg:col-span-5">
-          <div className="divide-y divide-[#EEF2F6]">
-            {data.recentAudit.map((a: any) => (
-              <div key={a.audit_id} className="py-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#0F172A]">{formatDomainToken(a.action)}</span>
-                  <span className="text-[11px] text-[#64748B] font-mono tabular-nums">{a.occurred_at.slice(0, 16).replace('T', ' ')}</span>
+        <Card title="Aktivitas Terbaru" className="lg:col-span-5">
+          {data.recentAudit.length === 0 ? (
+            <EmptyState title="Belum ada aktivitas" />
+          ) : (
+            <div className="divide-y divide-[#EEF2F6]">
+              {data.recentAudit.map((a: any) => (
+                <div key={a.audit_id} className="py-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-semibold text-[#0F172A]">{formatDomainToken(a.action)}</span>
+                    <span className="text-[11px] text-[#64748B] font-mono tabular-nums shrink-0">
+                      {a.occurred_at.slice(0, 16).replace('T', ' ')}
+                    </span>
+                  </div>
+                  <div className="text-[#475569] mt-0.5 break-words">
+                    {a.actor_email} · {formatDomainToken(a.entity_type)} ({a.entity_id})
+                  </div>
                 </div>
-                <div className="text-[#475569] mt-0.5">
-                  {a.actor_email} · {formatDomainToken(a.entity_type)} ({a.entity_id})
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </Card>
       </div>
     </div>
@@ -177,54 +259,71 @@ export function CentralApprovalsPage() {
         method: 'POST',
         body: { decision, comment: commentMap[id] || '' },
       });
-      setMsg({ tone: 'success', text: `Approval ${id} marked ${formatStatusLabel(decision).toLowerCase()}.` });
+      setMsg({ tone: 'success', text: `Persetujuan ${id} ditandai ${formatStatusLabel(decision).toLowerCase()}.` });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Decision failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Keputusan gagal diproses.' });
     }
   };
 
-  if (loading) return <LoadingState />;
+  if (loading) return <LoadingState label="Memuat daftar persetujuan..." />;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Approvals"
-        subtitle="Review submitted demand plans, purchase requests, purchase orders, and stock adjustments."
+        title="Persetujuan"
+        help="Tinjau pengajuan rencana permintaan, PR, PO, penyesuaian stok, dan pertukaran stok dealer. Pengaju tidak dapat menyetujui dokumennya sendiri apabila kebijakan pencegahan persetujuan mandiri aktif."
       />
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
-      <Card title="Approval Requests">
+      <Card title={`Daftar Pengajuan (${approvals.length})`}>
         {approvals.length === 0 ? (
-          <EmptyState title="No approvals found" description="Submitted demand plans, purchase requests, orders, and stock adjustments appear here." />
+          <EmptyState title="Belum ada pengajuan persetujuan" />
         ) : (
           <div className="divide-y divide-[#EEF2F6]">
             {approvals.map((a) => {
               const isSelf = a.submitted_by === user?.userId;
-              const canAct = a.status === 'PENDING' && hasPermission('approvals.decide', 'demand.approve', 'procurement.approve', 'production.approve', 'inventory.approve', 'logistics.approve');
+              const canAct =
+                a.status === 'PENDING' &&
+                hasPermission(
+                  'approvals.decide',
+                  'demand.approve',
+                  'procurement.approve',
+                  'production.approve',
+                  'inventory.approve',
+                  'logistics.approve'
+                );
               return (
-                <div key={a.approval_id} className="py-4 first:pt-1 last:pb-1 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                <div
+                  key={a.approval_id}
+                  className="py-3.5 first:pt-1 last:pb-1 flex flex-col xl:flex-row xl:items-center justify-between gap-3"
+                >
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <span className="font-mono font-bold text-sm text-[#0F172A]">{a.entity_number}</span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-bold text-xs text-[#0F172A]">{a.entity_number}</span>
                       <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
                       <StatusBadge status={a.status} />
                       <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
                       <span className="text-xs text-[#475569]">{formatDomainToken(a.entity_type)}</span>
                       <button
                         type="button"
-                        onClick={() => setTraceTarget({ entityType: a.entity_type, entityId: a.entity_id, label: a.entity_number })}
-                        className="text-[11px] font-semibold text-[#3979C9] hover:underline inline-flex items-center gap-1"
+                        onClick={() =>
+                          setTraceTarget({ entityType: a.entity_type, entityId: a.entity_id, label: a.entity_number })
+                        }
+                        className="text-[11px] font-semibold text-[#3979C9] hover:underline inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <GitBranch className="w-3 h-3" /> Trail
+                        <GitBranch className="w-3 h-3" /> Jejak
                       </button>
                     </div>
                     <p className="text-xs text-[#475569]">
-                      Submitted by <strong className="text-[#0F172A]">{a.submitted_by_name || a.submitted_by}</strong> on {a.submitted_at.slice(0, 10)}
-                      {a.comment ? ` · Note: "${a.comment}"` : ''}
+                      Diajukan oleh <strong className="text-[#0F172A]">{a.submitted_by_name || a.submitted_by}</strong> pada{' '}
+                      {a.submitted_at.slice(0, 10)}
+                      {a.comment ? ` · Catatan: "${a.comment}"` : ''}
                     </p>
                     {a.decided_by_name && (
-                      <p className="text-xs text-[#64748B]">Decided by {a.decided_by_name} on {a.decided_at?.slice(0, 10)}</p>
+                      <p className="text-[11px] text-[#64748B]">
+                        Diputuskan oleh {a.decided_by_name} pada {a.decided_at?.slice(0, 10)}
+                      </p>
                     )}
                   </div>
 
@@ -232,36 +331,36 @@ export function CentralApprovalsPage() {
                     <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
                       <input
                         type="text"
-                        aria-label={`Decision comment for ${a.entity_number}`}
-                        placeholder="Comment (required to reject)"
+                        aria-label={`Catatan keputusan untuk ${a.entity_number}`}
+                        placeholder="Catatan (wajib saat menolak)"
                         value={commentMap[a.approval_id] || ''}
                         onChange={(e) => setCommentMap({ ...commentMap, [a.approval_id]: e.target.value })}
-                        className="w-full sm:w-56 lg:w-60 h-8 px-3 text-xs border border-[#CBD5E1] rounded-lg bg-white text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#3979C9]/20 focus:border-[#3979C9]"
+                        className="w-full sm:w-52 h-8 px-3 text-xs border border-[#CBD5E1] rounded-lg bg-white text-[#0F172A]"
                       />
                       <Button
                         size="sm"
                         variant="primary"
                         disabled={isSelf}
-                        className="h-8 flex-1 sm:flex-none"
+                        className="h-8"
                         onClick={() => handleDecide(a.approval_id, 'APPROVED')}
                       >
-                        <Check className="w-3.5 h-3.5" /> {isSelf ? 'Self-Approval Blocked' : 'Approve'}
+                        <Check className="w-3.5 h-3.5" /> {isSelf ? 'Diblokir (Mandiri)' : 'Setujui'}
                       </Button>
                       <Button
                         size="sm"
                         variant="secondary"
-                        className="h-8 flex-1 sm:flex-none"
+                        className="h-8"
                         onClick={() => handleDecide(a.approval_id, 'REVISION_REQUESTED')}
                       >
-                        Request Revision
+                        Minta Revisi
                       </Button>
                       <Button
                         size="sm"
                         variant="danger"
-                        className="h-8 flex-1 sm:flex-none"
+                        className="h-8"
                         onClick={() => handleDecide(a.approval_id, 'REJECTED')}
                       >
-                        <XCircle className="w-3.5 h-3.5" /> Reject
+                        <XCircle className="w-3.5 h-3.5" /> Tolak
                       </Button>
                     </div>
                   )}
@@ -277,20 +376,184 @@ export function CentralApprovalsPage() {
   );
 }
 
-export function ReportsAndOicaPage({ focusSection }: { focusSection?: string }) {
+function mapReportTab(initialSection?: string): 'all' | 'demand' | 'operations' | 'industry-benchmark' {
+  if (initialSection === 'industry-benchmark') return 'industry-benchmark';
+  if (initialSection === 'demand') return 'demand';
+  if (initialSection && ['procurement', 'production', 'inventory', 'logistics'].includes(initialSection)) {
+    return 'operations';
+  }
+  return 'all';
+}
+
+export function ReportsAndOicaPage({ initialSection }: { initialSection?: string }) {
   const { hasPermission } = useAuth();
+  const canEditBenchmarks = hasPermission('data.write');
+  const [activeTab, setActiveTab] = useState<'all' | 'demand' | 'operations' | 'industry-benchmark'>(() =>
+    mapReportTab(initialSection)
+  );
+  const [seriesSource, setSeriesSource] = useState<'AUTO' | 'OFFICIAL' | 'OPERATIONAL'>('AUTO');
+  const [benchmarkFilter, setBenchmarkFilter] = useState<'ALL' | 'OFFICIAL' | 'OPERATIONAL'>('ALL');
   const [data, setData] = useState<any>(null);
+  const [benchmarkRows, setBenchmarkRows] = useState<any[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [reloadCount, setReloadCount] = useState(0);
+
+  const [benchModalOpen, setBenchModalOpen] = useState(false);
+  const [editingBench, setEditingBench] = useState<any>(null);
+  const [deletingBench, setDeletingBench] = useState<any>(null);
+  const [savingBench, setSavingBench] = useState(false);
+  const [benchForm, setBenchForm] = useState({
+    countryOrRegion: '',
+    vehicleCategory: 'Total Vehicles',
+    periodLabel: String(new Date().getFullYear()),
+    ytdValue: '',
+    variationPct: '',
+    unit: 'vehicles',
+    notes: '',
+  });
 
   useEffect(() => {
-    apiFetch('/reports/executive').then(setData).catch((e) => setError(e.message));
+    setActiveTab(mapReportTab(initialSection));
+  }, [initialSection]);
+
+  const loadReports = useCallback(() => {
+    setError(null);
+    apiFetch('/reports/executive')
+      .then((result) => {
+        setData(result);
+      })
+      .catch((e) => setError(e.message));
   }, []);
 
-  if (error) return <AlertBanner tone="error" message={error} />;
-  if (!data) return <LoadingState />;
+  const loadBenchmarks = useCallback(() => {
+    apiFetch<any>(`/data/benchmarks?source_mode=${benchmarkFilter}`)
+      .then((res) => {
+        if (Array.isArray(res)) setBenchmarkRows(res);
+        else if (Array.isArray(res?.rows)) setBenchmarkRows(res.rows);
+        else if (Array.isArray(res?.benchmarks)) setBenchmarkRows(res.benchmarks);
+        else setBenchmarkRows(null);
+      })
+      .catch(() => setBenchmarkRows(null));
+  }, [benchmarkFilter]);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports, reloadCount]);
+
+  useEffect(() => {
+    loadBenchmarks();
+  }, [loadBenchmarks, reloadCount]);
+
+  const openCreateBench = () => {
+    setEditingBench(null);
+    setBenchForm({
+      countryOrRegion: '',
+      vehicleCategory: 'Total Vehicles',
+      periodLabel: String(new Date().getFullYear()),
+      ytdValue: '',
+      variationPct: '',
+      unit: 'vehicles',
+      notes: '',
+    });
+    setBenchModalOpen(true);
+  };
+
+  const openEditBench = (row: any) => {
+    setEditingBench(row);
+    setBenchForm({
+      countryOrRegion: row.country_or_region || '',
+      vehicleCategory: row.vehicle_category || 'Total Vehicles',
+      periodLabel: row.period_label || String(new Date().getFullYear()),
+      ytdValue: row.ytd_value !== undefined && row.ytd_value !== null ? String(row.ytd_value) : '',
+      variationPct: row.variation_pct !== undefined && row.variation_pct !== null ? String(row.variation_pct) : '',
+      unit: row.unit || 'vehicles',
+      notes: row.notes || '',
+    });
+    setBenchModalOpen(true);
+  };
+
+  const handleSaveBench = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setSavingBench(true);
+    try {
+      const payload = {
+        countryOrRegion: benchForm.countryOrRegion.trim(),
+        vehicleCategory: benchForm.vehicleCategory.trim(),
+        periodLabel: benchForm.periodLabel.trim(),
+        ytdValue: Number(benchForm.ytdValue),
+        variationPct: benchForm.variationPct.trim() === '' ? null : Number(benchForm.variationPct),
+        unit: benchForm.unit.trim() || 'vehicles',
+        notes: benchForm.notes.trim() || undefined,
+      };
+      if (editingBench) {
+        await apiFetch(`/data/benchmarks/${editingBench.benchmark_id}`, { method: 'PATCH', body: payload });
+        setMsg({ tone: 'success', text: `Benchmark ${payload.countryOrRegion} berhasil diperbarui.` });
+      } else {
+        await apiFetch('/data/benchmarks', { method: 'POST', body: payload });
+        setMsg({ tone: 'success', text: `Benchmark ${payload.countryOrRegion} berhasil ditambahkan.` });
+      }
+      setBenchModalOpen(false);
+      setEditingBench(null);
+      setReloadCount((c) => c + 1);
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menyimpan benchmark.' });
+    } finally {
+      setSavingBench(false);
+    }
+  };
+
+  const handleDeleteBench = async () => {
+    if (!deletingBench) return;
+    setMsg(null);
+    try {
+      await apiFetch(`/data/benchmarks/${deletingBench.benchmark_id}`, { method: 'DELETE' });
+      setMsg({ tone: 'success', text: `Benchmark ${deletingBench.country_or_region} berhasil dihapus.` });
+      setDeletingBench(null);
+      setReloadCount((c) => c + 1);
+    } catch (err) {
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menghapus benchmark.' });
+      setDeletingBench(null);
+    }
+  };
+
+  if (error) {
+    return (
+      <div className="max-w-2xl space-y-3">
+        <AlertBanner tone="error" message="Laporan gagal dimuat. Periksa koneksi lalu coba lagi." />
+        <Button onClick={() => setReloadCount((count) => count + 1)}>Coba lagi</Button>
+      </div>
+    );
+  }
+  if (!data) return <LoadingState label="Memuat laporan..." />;
+
+  const hasOfficialMonthly = (data.toyotaMonthly || []).length > 0;
+  const hasOfficialAnnual = (data.toyotaAnnual || []).length > 0;
+  const chosenMonthlyRaw =
+    seriesSource === 'OFFICIAL'
+      ? data.toyotaMonthly || []
+      : seriesSource === 'OPERATIONAL'
+        ? data.operationalMonthly || []
+        : hasOfficialMonthly
+          ? data.toyotaMonthly
+          : data.operationalMonthly || [];
+  const chosenAnnualRaw =
+    seriesSource === 'OFFICIAL'
+      ? data.toyotaAnnual || []
+      : seriesSource === 'OPERATIONAL'
+        ? data.operationalAnnual || []
+        : hasOfficialAnnual
+          ? data.toyotaAnnual
+          : data.operationalAnnual || [];
+
+  const monthlyProvenance =
+    seriesSource === 'OFFICIAL' || (seriesSource === 'AUTO' && hasOfficialMonthly) ? 'REAL_PUBLIC' : 'OPERATIONAL';
+  const annualProvenance =
+    seriesSource === 'OFFICIAL' || (seriesSource === 'AUTO' && hasOfficialAnnual) ? 'REAL_PUBLIC' : 'OPERATIONAL';
 
   const monthlyMap = new Map<string, any>();
-  for (const row of data.toyotaMonthly) {
+  for (const row of chosenMonthlyRaw) {
     const entry = monthlyMap.get(row.period_code) || { period: row.period_code };
     entry[row.measure_group] = row.value;
     monthlyMap.set(row.period_code, entry);
@@ -298,146 +561,416 @@ export function ReportsAndOicaPage({ focusSection }: { focusSection?: string }) 
   const monthlyChartData = Array.from(monthlyMap.values()).slice(-18);
 
   const annualMap = new Map<string, any>();
-  for (const row of data.toyotaAnnual) {
+  for (const row of chosenAnnualRaw) {
     const entry = annualMap.get(row.period_code) || { period: row.period_code };
     entry[row.measure_group] = row.value;
     annualMap.set(row.period_code, entry);
   }
   const annualChartData = Array.from(annualMap.values());
+  const annualYears = annualChartData
+    .map((row) => String(row.period ?? '').trim())
+    .filter(Boolean)
+    .sort();
+  const annualRangeLabel = annualYears.length
+    ? ` (${annualYears[0]}${annualYears.length > 1 ? `–${annualYears[annualYears.length - 1]}` : ''})`
+    : '';
+
+  const displayedBenchmarks: any[] = benchmarkRows ?? data.allBenchmarks ?? data.oicaBenchmarks ?? [];
+  const liveSummary = data.liveOperationalSummary || {};
+
+  const showDemand = activeTab === 'all' || activeTab === 'demand';
+  const showOps = activeTab === 'all' || activeTab === 'operations';
+  const showBenchmarks = activeTab === 'all' || activeTab === 'industry-benchmark';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Executive Reports & Benchmarks"
-        subtitle={
-          focusSection
-            ? `Focused report view: ${formatDomainToken(focusSection)} · Public Toyota disclosures displayed separately from global benchmarks.`
-            : 'Toyota public disclosures displayed separately from global automotive industry benchmarks.'
-        }
+        title="Laporan & Benchmark"
+        help="Menyajikan data publik Toyota, seri input operasional/CRUD, ringkasan transaksi langsung M1–M5, dan benchmark produksi otomotif global secara terpisah."
         actions={
           hasPermission('reports.export') && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button size="sm" variant="secondary" onClick={() => apiDownload('/reports/export?dataset=public_sales&format=csv', 'toyota_public_sales.csv')}>
-                <Download className="w-3.5 h-3.5" /> Export Toyota Sales CSV
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => apiDownload('/reports/export?dataset=public_sales&format=csv', 'penjualan_publik.csv')}
+              >
+                <Download className="w-3.5 h-3.5" /> Publik (CSV)
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => apiDownload('/reports/export?dataset=oica_benchmark&format=csv', 'industry_benchmark.csv')}>
-                <Download className="w-3.5 h-3.5" /> Export Benchmark CSV
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => apiDownload('/reports/export?dataset=operational_sales&format=csv', 'penjualan_operasional.csv')}
+              >
+                <Download className="w-3.5 h-3.5" /> Operasional (CSV)
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => apiDownload('/reports/export?dataset=inventory_ledger&format=json', 'inventory_ledger.json')}>
-                <Download className="w-3.5 h-3.5" /> Export Ledger JSON
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => apiDownload('/reports/export?dataset=all_benchmarks&format=csv', 'benchmark_industri.csv')}
+              >
+                <Download className="w-3.5 h-3.5" /> Benchmark (CSV)
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => apiDownload('/reports/export?dataset=inventory_ledger&format=json', 'buku_stok.json')}
+              >
+                <Download className="w-3.5 h-3.5" /> Buku Stok (JSON)
               </Button>
             </div>
           )
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        {[
-          { key: 'all', label: 'Executive Summary', to: '/app/reports' },
-          { key: 'demand', label: 'Demand', to: '/app/reports/demand' },
-          { key: 'procurement', label: 'Procurement', to: '/app/reports/procurement' },
-          { key: 'production', label: 'Production', to: '/app/reports/production' },
-          { key: 'inventory', label: 'Inventory', to: '/app/reports/inventory' },
-          { key: 'logistics', label: 'Logistics', to: '/app/reports/logistics' },
-          { key: 'traceability', label: 'Traceability', to: '/app/reports/traceability' },
-          { key: 'industry-benchmark', label: 'Industry Benchmarks', to: '/app/reports/industry-benchmark' },
-        ].map((tab) => {
-          const isCurrent = (focusSection || 'all') === tab.key;
-          return (
-            <Link
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {[
+            { key: 'all', label: 'Semua' },
+            { key: 'demand', label: 'Penjualan & Produksi' },
+            { key: 'operations', label: 'Operasional Langsung' },
+            { key: 'industry-benchmark', label: 'Benchmark Industri' },
+          ].map((tab) => (
+            <button
               key={tab.key}
-              to={tab.to}
-              className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
-                isCurrent
+              type="button"
+              onClick={() => setActiveTab(tab.key as any)}
+              className={`px-3 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
+                activeTab === tab.key
                   ? 'bg-[#3979C9] text-white border-[#3979C9]'
                   : 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F8FAFC]'
               }`}
             >
               {tab.label}
-            </Link>
-          );
-        })}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card title="Toyota Global Monthly Actuals" subtitle="Last 18 months · Separate from 2017–2023 annual disclosures" provenance="REAL_PUBLIC">
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={monthlyChartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${Math.round(v / 1_000)}k` : String(v))} />
-                <Tooltip />
-                <Legend />
-                <Line type="monotone" dataKey="SALES" name="Global Sales" stroke="#3979C9" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="PRODUCTION" name="Global Production" stroke="#0F172A" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="ELECTRIFIED_SALES" name="Electrified" stroke="#15803D" strokeWidth={2} dot={false} isAnimationActive={false} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </Card>
-
-        <Card title="Toyota Annual Actuals (2017–2023)" subtitle="Historical annual series · Regional reporting updated in 2022" provenance="REAL_PUBLIC">
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={annualChartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${Math.round(v / 1_000)}k` : String(v))} />
-                <Tooltip />
-                <Legend />
-                <Bar dataKey="SALES" name="Annual Sales" fill="#3979C9" isAnimationActive={false} />
-                <Bar dataKey="PRODUCTION" name="Annual Production" fill="#E8B63E" isAnimationActive={false} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </Card>
-      </div>
-
-      <Card
-        title="Global Automotive Production Benchmarks"
-        subtitle="External market reference kept separate from Toyota actuals and daily operations."
-        provenance="INDUSTRY_CONTEXT"
-      >
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
-              <tr>
-                <th className="py-2.5 px-3 font-semibold">Country / Region</th>
-                <th className="py-2.5 px-3 font-semibold">Category</th>
-                <th className="py-2.5 px-3 font-semibold">Period</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Volume (Vehicles)</th>
-                <th className="py-2.5 px-3 font-semibold text-right">YoY Variation</th>
-                <th className="py-2.5 px-3 font-semibold">Source</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EEF2F6]">
-              {data.oicaBenchmarks.map((row: any) => (
-                <tr key={row.benchmark_id} className="hover:bg-[#F8FAFC]">
-                  <td className="py-2.5 px-3 font-medium text-[#0F172A]">{row.country_or_region}</td>
-                  <td className="py-2.5 px-3 text-[#475569]">{row.vehicle_category}</td>
-                  <td className="py-2.5 px-3 font-mono tabular-nums">{row.period_label}</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">{Number(row.ytd_value).toLocaleString()}</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">{row.variation_pct !== null ? `${row.variation_pct}%` : '—'}</td>
-                  <td className="py-2.5 px-3"><ProvenanceBadge status={row.data_status} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            </button>
+          ))}
         </div>
-      </Card>
+
+        {showDemand && (
+          <div className="inline-flex items-center gap-2 text-xs">
+            <span className="text-[#64748B]">Seri grafik:</span>
+            <select
+              value={seriesSource}
+              onChange={(e) => setSeriesSource(e.target.value as any)}
+              className="px-2.5 py-1 border border-[#CBD5E1] rounded-lg bg-white text-xs"
+            >
+              <option value="AUTO">Otomatis (Resmi / Operasional)</option>
+              <option value="OFFICIAL">Publik Resmi</option>
+              <option value="OPERATIONAL">Operasional & CRUD</option>
+            </select>
+          </div>
+        )}
+      </div>
+
+      {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
+
+      {showDemand && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <Card
+            title="Tren Bulanan"
+            subtitle="18 periode terbaru"
+            provenance={monthlyChartData.length ? monthlyProvenance : undefined}
+            help="Menampilkan penjualan, produksi, dan kendaraan listrik per bulan dari publikasi resmi atau input CRUD."
+          >
+            <div className="h-72">
+              {monthlyChartData.length === 0 ? (
+                <EmptyState
+                  title="Data bulanan belum tersedia"
+                  description="Tambahkan data di halaman Penjualan atau impor workbook resmi."
+                />
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={monthlyChartData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="period" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
+                    <Tooltip formatter={(val: any) => formatNumber(Number(val))} />
+                    <Legend />
+                    <Line type="monotone" dataKey="SALES" name="Penjualan Global" stroke="#3979C9" strokeWidth={2} dot={false} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="PRODUCTION" name="Produksi Global" stroke="#0F172A" strokeWidth={2} dot={false} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="ELECTRIFIED_SALES" name="Kendaraan Listrik" stroke="#15803D" strokeWidth={2} dot={false} isAnimationActive={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </Card>
+
+          <Card
+            title={`Tren Tahunan${annualRangeLabel}`}
+            provenance={annualChartData.length ? annualProvenance : undefined}
+            help="Rentang mengikuti data tahunan yang tersedia; batas wilayah pelaporan mengalami pembaruan sejak 2022."
+          >
+            <div className="h-72">
+              {annualChartData.length === 0 ? (
+                <EmptyState
+                  title="Data tahunan belum tersedia"
+                  description="Tambahkan data tahunan di halaman Penjualan atau impor workbook resmi."
+                />
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={annualChartData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="period" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
+                    <Tooltip formatter={(val: any) => formatNumber(Number(val))} />
+                    <Legend />
+                    <Bar dataKey="SALES" name="Penjualan Tahunan" fill="#3979C9" isAnimationActive={false} />
+                    <Bar dataKey="PRODUCTION" name="Produksi Tahunan" fill="#E8B63E" isAnimationActive={false} />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {showOps && (
+        <Card
+          title="Ringkasan Operasional Langsung"
+          provenance="LIVE_OPERATIONAL"
+          help="Diperbarui otomatis dari transaksi modul Pengadaan, Produksi, Persediaan, dan Logistik."
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+              <div className="text-[#64748B]">Realisasi Produksi</div>
+              <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5 tabular-nums">
+                {liveSummary.productionAttainmentPct ?? 0}%
+              </div>
+              <div className="text-[11px] text-[#64748B] font-mono">
+                {formatNumber(liveSummary.productionCompletedQty ?? 0)} / {formatNumber(liveSummary.productionPlannedQty ?? 0)}
+              </div>
+            </div>
+            <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+              <div className="text-[#64748B]">GRN Kendaraan Jadi</div>
+              <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5 tabular-nums">
+                {formatNumber(liveSummary.fgGrnPostedQty ?? 0)}
+              </div>
+              <div className="text-[11px] text-[#64748B]">Unit masuk gudang</div>
+            </div>
+            <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+              <div className="text-[#64748B]">Pemenuhan Dealer</div>
+              <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5 tabular-nums">
+                {liveSummary.dealerFulfillmentPct ?? 0}%
+              </div>
+              <div className="text-[11px] text-[#64748B] font-mono">POD {formatNumber(liveSummary.podDeliveredQty ?? 0)} unit</div>
+            </div>
+            <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+              <div className="text-[#64748B]">Stok Tersedia</div>
+              <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5 tabular-nums">
+                {formatNumber(liveSummary.totalInventoryAvailable ?? 0)}
+              </div>
+              <div className="text-[11px] text-[#64748B] font-mono">Fisik {formatNumber(liveSummary.totalInventoryOnHand ?? 0)}</div>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {showBenchmarks && (
+        <Card
+          title={`Benchmark Produksi Global (${displayedBenchmarks.length})`}
+          provenance={displayedBenchmarks.some((b) => b.data_status === 'INDUSTRY_CONTEXT') ? 'INDUSTRY_CONTEXT' : 'SYNTHETIC'}
+          help="Statistik produksi otomotif global sebagai pembanding pasar, tidak pernah dicampur ke total Toyota. Baris non-resmi dapat dikelola langsung via CRUD."
+          action={
+            <div className="flex items-center gap-2 flex-wrap">
+              <select
+                value={benchmarkFilter}
+                onChange={(e) => setBenchmarkFilter(e.target.value as any)}
+                className="px-2.5 py-1 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="ALL">Semua Sumber</option>
+                <option value="OFFICIAL">Resmi OICA</option>
+                <option value="OPERATIONAL">Input CRUD & Simulasi</option>
+              </select>
+              {canEditBenchmarks && (
+                <Button size="sm" variant="primary" onClick={openCreateBench}>
+                  <Plus className="w-3.5 h-3.5" /> Tambah Benchmark
+                </Button>
+              )}
+            </div>
+          }
+        >
+          {displayedBenchmarks.length === 0 ? (
+            <EmptyState
+              title="Belum ada data benchmark"
+              description="Tambahkan baris benchmark langsung atau impor workbook OICA di menu Data & Impor."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+                  <tr>
+                    <th className="py-2.5 px-3 font-semibold">Negara / Wilayah</th>
+                    <th className="py-2.5 px-3 font-semibold">Kategori</th>
+                    <th className="py-2.5 px-3 font-semibold">Periode</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Volume</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Perubahan</th>
+                    <th className="py-2.5 px-3 font-semibold">Sumber</th>
+                    {canEditBenchmarks && <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF2F6]">
+                  {displayedBenchmarks.map((row: any) => {
+                    const isOfficial = row.data_status === 'INDUSTRY_CONTEXT' || row.editable === false;
+                    return (
+                      <tr key={row.benchmark_id} className="hover:bg-[#F8FAFC]">
+                        <td className="py-2.5 px-3 font-medium text-[#0F172A]">{row.country_or_region}</td>
+                        <td className="py-2.5 px-3 text-[#475569]">{row.vehicle_category}</td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums">{row.period_label}</td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
+                          {formatNumber(row.ytd_value)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {row.variation_pct !== null && row.variation_pct !== undefined ? `${row.variation_pct}%` : '—'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <ProvenanceBadge status={row.is_user_input ? 'USER_INPUT' : row.data_status} />
+                        </td>
+                        {canEditBenchmarks && (
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {isOfficial ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8]">
+                                <Lock className="w-3 h-3" /> Resmi
+                              </span>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button size="sm" variant="secondary" onClick={() => openEditBench(row)}>
+                                  <Edit3 className="w-3 h-3" /> Ubah
+                                </Button>
+                                <Button size="sm" variant="ghost" onClick={() => setDeletingBench(row)}>
+                                  <Trash2 className="w-3 h-3 text-[#B91C1C]" />
+                                </Button>
+                              </div>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      <Modal
+        open={benchModalOpen}
+        title={editingBench ? `Ubah Benchmark · ${editingBench.country_or_region}` : 'Tambah Benchmark Industri'}
+        onClose={() => {
+          setBenchModalOpen(false);
+          setEditingBench(null);
+        }}
+      >
+        <form onSubmit={handleSaveBench} className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Negara / Wilayah</label>
+              <input
+                type="text"
+                required
+                value={benchForm.countryOrRegion}
+                onChange={(e) => setBenchForm({ ...benchForm, countryOrRegion: e.target.value })}
+                placeholder="Indonesia / Jepang / Global"
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Kategori Kendaraan</label>
+              <input
+                type="text"
+                required
+                value={benchForm.vehicleCategory}
+                onChange={(e) => setBenchForm({ ...benchForm, vehicleCategory: e.target.value })}
+                placeholder="Total Vehicles"
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Periode</label>
+              <input
+                type="text"
+                required
+                value={benchForm.periodLabel}
+                onChange={(e) => setBenchForm({ ...benchForm, periodLabel: e.target.value })}
+                placeholder="2026 YTD"
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Volume (unit)</label>
+              <input
+                type="number"
+                required
+                min={0}
+                step="any"
+                value={benchForm.ytdValue}
+                onChange={(e) => setBenchForm({ ...benchForm, ytdValue: e.target.value })}
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Perubahan %</label>
+              <input
+                type="number"
+                step="any"
+                value={benchForm.variationPct}
+                onChange={(e) => setBenchForm({ ...benchForm, variationPct: e.target.value })}
+                placeholder="opsional"
+                className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg font-mono"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Catatan (opsional)</label>
+            <input
+              type="text"
+              value={benchForm.notes}
+              onChange={(e) => setBenchForm({ ...benchForm, notes: e.target.value })}
+              className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setBenchModalOpen(false);
+                setEditingBench(null);
+              }}
+            >
+              Batal
+            </Button>
+            <Button type="submit" size="sm" variant="primary" disabled={savingBench}>
+              {savingBench ? 'Menyimpan...' : editingBench ? 'Simpan Perubahan' : 'Simpan Benchmark'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmModal
+        open={Boolean(deletingBench)}
+        title="Hapus Benchmark"
+        message={`Hapus benchmark ${deletingBench?.country_or_region} (${deletingBench?.period_label})?`}
+        confirmLabel="Hapus"
+        onConfirm={handleDeleteBench}
+        onClose={() => setDeletingBench(null)}
+      />
     </div>
   );
 }
 
 export function DataGovernancePage({ initialSection, detailBatchId }: { initialSection?: string; detailBatchId?: string }) {
   const { hasPermission } = useAuth();
+  const activeSection = initialSection || 'sources';
   const [gov, setGov] = useState<any>(null);
   const [jobs, setJobs] = useState<any[]>([]);
   const [lineageData, setLineageData] = useState<any>(null);
   const [lineageFilter, setLineageFilter] = useState({ entityType: '', sourceDocumentCode: '' });
   const [file, setFile] = useState<File | null>(null);
   const [sourceType, setSourceType] = useState('TOYOTA_MONTHLY_RESULTS');
+  const [sourceDocumentCode, setSourceDocumentCode] = useState('');
   const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -453,8 +986,8 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
     numericValue: '',
     unit: 'units',
     marketScope: 'GLOBAL',
-    validFrom: '2026-10-01',
-    sourceReference: 'Internal Governance Catalog',
+    validFrom: new Date().toISOString().slice(0, 10),
+    sourceReference: 'Katalog Internal',
     limitationNote: '',
     dataStatus: 'SYNTHETIC',
   });
@@ -469,7 +1002,16 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
   };
 
   const load = () => {
-    apiFetch('/data/governance').then(setGov).catch((e) => setMsg({ tone: 'error', text: e.message }));
+    apiFetch<any>('/data/governance')
+      .then((res) => {
+        setGov(res);
+        setSourceDocumentCode((prev) => {
+          if (prev) return prev;
+          const matched = (res.sourceDocuments || []).find((d: any) => d.source_type === sourceType);
+          return matched?.document_code || '';
+        });
+      })
+      .catch((e) => setMsg({ tone: 'error', text: e.message }));
     apiFetch<any[]>('/jobs').then(setJobs).catch(() => {});
     loadLineage();
   };
@@ -492,13 +1034,14 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
     try {
       const form = new FormData();
       form.append('sourceType', sourceType);
+      form.append('sourceDocumentCode', sourceDocumentCode);
       form.append('file', file);
       const batch = await apiFetch<any>('/data/imports', { method: 'POST', body: form });
-      setMsg({ tone: 'success', text: `Staged batch ${batch.batch_id} (${batch.row_count} rows). Validate and publish below.` });
+      setMsg({ tone: 'success', text: `Batch ${batch.batch_id} diunggah (${batch.row_count} baris). Lanjutkan validasi dan publikasi.` });
       setFile(null);
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Upload failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unggah workbook gagal.' });
     } finally {
       setBusy(false);
     }
@@ -509,21 +1052,21 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
       const res = await apiFetch<any>(`/data/imports/${batchId}/validate`, { method: 'POST' });
       setMsg({
         tone: 'success',
-        text: `Validated ${batchId}: ${res.result.accepted_count} accepted, ${res.result.rejected_count} rejected, ${res.result.duplicate_count} duplicate skipped.`,
+        text: `Validasi ${batchId} selesai: ${res.result.accepted_count} diterima, ${res.result.rejected_count} ditolak, ${res.result.duplicate_count} duplikat.`,
       });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Validation failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Validasi gagal.' });
     }
   };
 
   const handlePublish = async (batchId: string) => {
     try {
       await apiFetch(`/data/imports/${batchId}/publish`, { method: 'POST' });
-      setMsg({ tone: 'success', text: `Published batch ${batchId} with lineage tracking.` });
+      setMsg({ tone: 'success', text: `Batch ${batchId} berhasil dipublikasikan.` });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Publish failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Publikasi gagal.' });
     }
   };
 
@@ -532,7 +1075,7 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
       const detail = await apiFetch(`/data/imports/${batchId}`);
       setBatchDetail(detail);
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unable to load batch details.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal memuat detail batch.' });
     }
   };
 
@@ -540,19 +1083,19 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
     try {
       await apiFetch(`/data/quality-issues/${issueId}/resolve`, {
         method: 'POST',
-        body: { status: 'ACCEPTED_EXCEPTION', note: 'Reviewed by Data Steward' },
+        body: { status: 'ACCEPTED_EXCEPTION', note: 'Ditinjau oleh pengelola data' },
       });
       load();
       if (batchDetail) inspectBatch(batchDetail.batch_id);
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unable to resolve issue.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menyelesaikan masalah kualitas.' });
     }
   };
 
   const handleDecideReconciliation = async (reconciliationId: string, selectedSnapshot: 'PRIMARY' | 'INCOMING') => {
     const decisionNote = (reconNotes[reconciliationId] || '').trim();
     if (!decisionNote) {
-      setMsg({ tone: 'error', text: 'Enter a decision note before confirming snapshot reconciliation.' });
+      setMsg({ tone: 'error', text: 'Isi catatan keputusan terlebih dahulu sebelum memilih snapshot.' });
       return;
     }
     try {
@@ -560,11 +1103,11 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
         method: 'POST',
         body: { selectedSnapshot, decisionNote },
       });
-      setMsg({ tone: 'success', text: `Reconciliation ${reconciliationId} set to ${selectedSnapshot}.` });
+      setMsg({ tone: 'success', text: `Rekonsiliasi ${reconciliationId} ditetapkan ke ${formatStatusLabel(selectedSnapshot)}.` });
       load();
       if (batchDetail) inspectBatch(batchDetail.batch_id);
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Reconciliation decision failed.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Keputusan rekonsiliasi gagal.' });
     }
   };
 
@@ -587,15 +1130,15 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
         numericValue: '',
         unit: 'units',
         marketScope: 'GLOBAL',
-        validFrom: '2026-10-01',
-        sourceReference: 'Internal Governance Catalog',
+        validFrom: new Date().toISOString().slice(0, 10),
+        sourceReference: 'Katalog Internal',
         limitationNote: '',
         dataStatus: 'SYNTHETIC',
       });
-      setMsg({ tone: 'success', text: 'Parameter version created.' });
+      setMsg({ tone: 'success', text: 'Parameter baru berhasil dibuat.' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to create parameter.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal membuat parameter.' });
     }
   };
 
@@ -607,16 +1150,17 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
         method: 'PATCH',
         body: {
           valueText: editingParam.value_text,
-          numericValue: editingParam.numeric_value === '' || editingParam.numeric_value === null ? null : Number(editingParam.numeric_value),
+          numericValue:
+            editingParam.numeric_value === '' || editingParam.numeric_value === null ? null : Number(editingParam.numeric_value),
           unit: editingParam.unit,
           limitationNote: editingParam.limitation_note,
         },
       });
       setEditingParam(null);
-      setMsg({ tone: 'success', text: 'Parameter updated (new version activated).' });
+      setMsg({ tone: 'success', text: 'Versi baru parameter berhasil diaktifkan.' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to update parameter.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal memperbarui parameter.' });
     }
   };
 
@@ -626,40 +1170,37 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
         method: 'PATCH',
         body: { isActive: false },
       });
-      setMsg({ tone: 'success', text: 'Parameter deactivated.' });
+      setMsg({ tone: 'success', text: 'Parameter dinonaktifkan.' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to deactivate parameter.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menonaktifkan parameter.' });
     }
   };
 
-  const handleRetryJob = async (jobId: string) => {
-    try {
-      await apiFetch(`/jobs/${jobId}/retry`, { method: 'POST' });
-      setMsg({ tone: 'success', text: `Job ${jobId} queued for retry.` });
-      load();
-    } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Retry failed.' });
-    }
-  };
+  if (!gov) return <LoadingState label="Memuat tata kelola data..." />;
 
-  if (!gov) return <LoadingState />;
+  const showSources = activeSection === 'sources';
+  const showImports = activeSection === 'sources' || activeSection === 'imports';
+  const showQuality = activeSection === 'quality';
+  const showLineage = activeSection === 'lineage';
+  const showParameters = activeSection === 'parameters';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Data Imports & Governance"
-        subtitle="Stage, validate, reconcile, and publish datasets while isolating reference defaults."
+        title="Data & Impor"
+        help="Unggah workbook Excel/CSV untuk validasi dan publikasi terstruktur, selesaikan konflik rekonsiliasi snapshot, telusuri jejak data, dan kelola katalog parameter."
       />
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {[
-          { key: 'sources', label: 'All Governance & Sources', to: '/app/data/sources' },
-          { key: 'imports', label: 'Import Batches', to: '/app/data/imports' },
-          { key: 'quality', label: 'Quality & Reconciliation', to: '/app/data/quality' },
-          { key: 'lineage', label: 'Data Lineage', to: '/app/data/lineage' },
-          { key: 'parameters', label: 'Reference Parameters', to: '/app/data/parameters' },
+          { key: 'sources', label: 'Sumber & Impor', to: '/app/data/sources' },
+          { key: 'imports', label: 'Batch & Tugas', to: '/app/data/imports' },
+          { key: 'quality', label: `Kualitas & Rekonsiliasi (${(gov.reconciliations?.length || 0) + (gov.qualityIssues?.length || 0)})`, to: '/app/data/quality' },
+          { key: 'lineage', label: 'Jejak Data', to: '/app/data/lineage' },
+          { key: 'parameters', label: 'Parameter', to: '/app/data/parameters' },
         ].map((tab) => {
-          const isCurrent = (initialSection || 'sources') === tab.key;
+          const isCurrent = activeSection === tab.key;
           return (
             <Link
               key={tab.key}
@@ -675,24 +1216,77 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
           );
         })}
       </div>
+
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
-      {hasPermission('data.write') && (
-        <Card title="Import Workbook (.xlsx / .csv)" subtitle="Staged rows are validated in a background worker before publishing.">
-          <form onSubmit={handleUpload} className="flex flex-wrap items-end gap-4">
+      {showSources && (gov.sourceDocuments || []).length > 0 && (
+        <Card title="Dokumen Sumber Terdaftar">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">Kode</th>
+                  <th className="py-2 px-3 font-semibold">Judul</th>
+                  <th className="py-2 px-3 font-semibold">Jenis Dataset</th>
+                  <th className="py-2 px-3 font-semibold">Sumber</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F6]">
+                {gov.sourceDocuments.map((doc: any) => (
+                  <tr key={doc.source_document_id} className="hover:bg-[#F8FAFC]">
+                    <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{doc.document_code}</td>
+                    <td className="py-2 px-3 text-[#0F172A]">{doc.title}</td>
+                    <td className="py-2 px-3 text-[#475569]">{formatDomainToken(doc.source_type)}</td>
+                    <td className="py-2 px-3"><ProvenanceBadge status={doc.data_status} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {showImports && hasPermission('data.write') && (
+        <Card
+          title="Impor Workbook (.xlsx / .csv)"
+          help="Baris unggahan diproses ke tahap staging dan divalidasi terlebih dahulu sebelum dipublikasikan ke tabel fakta."
+        >
+          <form onSubmit={handleUpload} className="flex flex-wrap items-end gap-3.5">
             <div>
-              <label className="block text-xs font-semibold mb-1">Dataset Type</label>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Jenis Dataset</label>
               <select
                 value={sourceType}
-                onChange={(e) => setSourceType(e.target.value)}
-                className="px-3 py-2 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  setSourceType(nextType);
+                  const nextSource = (gov.sourceDocuments || []).find((doc: any) => doc.source_type === nextType);
+                  setSourceDocumentCode(nextSource?.document_code || '');
+                }}
+                className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
               >
-                <option value="TOYOTA_MONTHLY_RESULTS">Toyota Supply Disclosures (Public)</option>
-                <option value="OICA_BENCHMARK">Global Automotive Benchmarks (Industry)</option>
+                <option value="TOYOTA_MONTHLY_RESULTS">Data Bulanan/Tahunan Toyota</option>
+                <option value="OICA_BENCHMARK">Benchmark Industri OICA</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Spreadsheet File</label>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Dokumen Sumber</label>
+              <select
+                value={sourceDocumentCode}
+                onChange={(e) => setSourceDocumentCode(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+                required
+              >
+                {(gov.sourceDocuments || [])
+                  .filter((doc: any) => doc.source_type === sourceType)
+                  .map((doc: any) => (
+                    <option key={doc.document_code} value={doc.document_code}>
+                      {doc.document_code} · {doc.title}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">Berkas</label>
               <input
                 type="file"
                 accept=".xlsx,.xls,.csv"
@@ -701,310 +1295,346 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                 required
               />
             </div>
-            <Button type="submit" variant="primary" disabled={busy || !file}>
-              <FileUp className="w-4 h-4" /> {busy ? 'Staging...' : 'Stage Import Batch'}
+            <Button type="submit" size="sm" variant="primary" disabled={busy || !file || !sourceDocumentCode}>
+              <FileUp className="w-3.5 h-3.5" /> {busy ? 'Mengunggah...' : 'Unggah Batch'}
             </Button>
           </form>
         </Card>
       )}
 
-      <Card title="Import Batches & Worker History">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
-              <tr>
-                <th className="py-2.5 px-3 font-semibold">Batch ID</th>
-                <th className="py-2.5 px-3 font-semibold">File</th>
-                <th className="py-2.5 px-3 font-semibold">Dataset</th>
-                <th className="py-2.5 px-3 font-semibold">Status</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Rows (Acc/Rej/Dup)</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EEF2F6]">
-              {gov.importBatches.map((b: any) => (
-                <tr key={b.batch_id} className="hover:bg-[#F8FAFC]">
-                  <td className="py-2.5 px-3 font-mono font-semibold text-[#0F172A]">{b.batch_id}</td>
-                  <td className="py-2.5 px-3">{b.file_name}</td>
-                  <td className="py-2.5 px-3 text-[#475569]">{formatDomainToken(b.source_type)}</td>
-                  <td className="py-2.5 px-3"><StatusBadge status={b.status} /></td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                    {b.row_count} ({b.accepted_count}/{b.rejected_count}/{b.duplicate_count})
-                  </td>
-                  <td className="py-2.5 px-3 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <Button size="sm" variant="secondary" onClick={() => inspectBatch(b.batch_id)}>
-                        <Eye className="w-3 h-3" /> Inspect
-                      </Button>
-                      {hasPermission('data.write') && b.status === 'STAGED' && (
-                        <Button size="sm" variant="secondary" onClick={() => handleValidate(b.batch_id)}>
-                          <Play className="w-3 h-3" /> Validate
-                        </Button>
-                      )}
-                      {hasPermission('data.write') && b.status === 'VALIDATED' && (
-                        <Button size="sm" variant="primary" onClick={() => handlePublish(b.batch_id)}>
-                          Publish
-                        </Button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-
-      {(gov.reconciliations || []).length > 0 && (
-        <Card title="Snapshot Overlap Reconciliations" subtitle="Resolve overlapping source facts detected during batch validation.">
-          <div className="space-y-3">
-            {gov.reconciliations.map((rec: any) => (
-              <div key={rec.reconciliation_id} className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-mono font-bold text-[#0F172A]">{rec.natural_key}</span>
-                    <StatusBadge status={rec.selected_snapshot || 'INCOMING'} />
-                    <span className="text-[#64748B]">Batch {rec.batch_id} vs {rec.comparison_snapshot_code}</span>
-                  </div>
-                  <div className="font-mono tabular-nums text-[#475569] mt-1">
-                    Primary: {rec.primary_value} · Incoming: {rec.comparison_value} · Variance: {rec.variance}
-                  </div>
-                  {rec.decision_note && <div className="text-[#475569] mt-0.5">Note: {rec.decision_note}</div>}
-                </div>
-                {hasPermission('data.write') && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      placeholder="Decision note..."
-                      value={reconNotes[rec.reconciliation_id] || ''}
-                      onChange={(e) => setReconNotes({ ...reconNotes, [rec.reconciliation_id]: e.target.value })}
-                      className="px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white w-48"
-                    />
-                    <Button size="sm" variant="secondary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'PRIMARY')}>
-                      Keep Primary
-                    </Button>
-                    <Button size="sm" variant="primary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'INCOMING')}>
-                      Use Incoming
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      {gov.qualityIssues.length > 0 && (
-        <Card title="Data Quality Issues">
-          <div className="divide-y divide-[#EEF2F6]">
-            {gov.qualityIssues.map((q: any) => (
-              <div key={q.issue_id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div>
-                  <span className="font-mono font-semibold">{q.row_reference}</span> · <span className="text-[#991B1B]">{q.message}</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <StatusBadge status={q.resolution_status} />
-                  {hasPermission('data.write') && q.resolution_status === 'OPEN' && (
-                    <Button size="sm" variant="secondary" onClick={() => handleResolveIssue(q.issue_id)}>Accept Exception</Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      <Card
-        title="Data Lineage Inspector"
-        subtitle="End-to-end provenance tracing from published source documents through operational plans."
-        action={
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <select
-              value={lineageFilter.entityType}
-              onChange={(e) => {
-                const next = { ...lineageFilter, entityType: e.target.value };
-                setLineageFilter(next);
-                loadLineage(next);
-              }}
-              className="px-2.5 py-1 border border-[#CBD5E1] rounded-lg bg-white"
-            >
-              <option value="">All Entity Types</option>
-              <option value="PUBLIC_SUPPLY_FACT">Public Supply Fact</option>
-              <option value="OICA_BENCHMARK">OICA Benchmark</option>
-            </select>
-            <input
-              type="text"
-              placeholder="Source doc (e.g. TS202609)"
-              value={lineageFilter.sourceDocumentCode}
-              onChange={(e) => setLineageFilter({ ...lineageFilter, sourceDocumentCode: e.target.value })}
-              className="px-2.5 py-1 border border-[#CBD5E1] rounded-lg w-40 bg-white"
-            />
-            <Button size="sm" variant="secondary" onClick={() => loadLineage()}>
-              <Search className="w-3 h-3" /> Filter
-            </Button>
-          </div>
-        }
-      >
-        {lineageData && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-                <div className="text-[#64748B]">Downstream Forecast Runs</div>
-                <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5">{lineageData.downstream.forecastRunsCount}</div>
-              </div>
-              <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-                <div className="text-[#64748B]">Downstream Demand Plans</div>
-                <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5">{lineageData.downstream.demandPlansCount}</div>
-              </div>
-              <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-                <div className="text-[#64748B]">Downstream Production Plans</div>
-                <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5">{lineageData.downstream.productionPlansCount}</div>
-              </div>
-            </div>
-            <div className="overflow-x-auto max-h-72 overflow-y-auto">
+      {showImports && (
+        <Card title={`Batch Impor (${gov.importBatches.length})`}>
+          {gov.importBatches.length === 0 ? (
+            <EmptyState title="Belum ada batch impor" />
+          ) : (
+            <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0] sticky top-0">
+                <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
                   <tr>
-                    <th className="py-2 px-3 font-semibold">Entity</th>
-                    <th className="py-2 px-3 font-semibold">Source Doc</th>
-                    <th className="py-2 px-3 font-semibold">File / Sheet / Row</th>
-                    <th className="py-2 px-3 font-semibold">Period</th>
-                    <th className="py-2 px-3 font-semibold">Provenance</th>
+                    <th className="py-2.5 px-3 font-semibold">Batch ID</th>
+                    <th className="py-2.5 px-3 font-semibold">Berkas</th>
+                    <th className="py-2.5 px-3 font-semibold">Dataset</th>
+                    <th className="py-2.5 px-3 font-semibold">Status</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Baris (OK/Tolak/Dup)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F6]">
-                  {(lineageData.records || []).slice(0, 50).map((r: any) => (
-                    <tr key={r.lineage_id} className="hover:bg-[#F8FAFC]">
-                      <td className="py-2 px-3 font-mono">{formatDomainToken(r.entity_type)} ({r.entity_id})</td>
-                      <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{r.source_document_code}</td>
-                      <td className="py-2 px-3 text-[#475569]">{r.source_file} · {r.source_sheet_or_page} · {r.source_row_reference}</td>
-                      <td className="py-2 px-3 font-mono">{r.source_period}</td>
-                      <td className="py-2 px-3"><ProvenanceBadge status={r.data_status} /></td>
+                  {gov.importBatches.map((b: any) => (
+                    <tr key={b.batch_id} className="hover:bg-[#F8FAFC]">
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#0F172A]">{b.batch_id}</td>
+                      <td className="py-2.5 px-3">{b.file_name}</td>
+                      <td className="py-2.5 px-3 text-[#475569]">{formatDomainToken(b.source_type)}</td>
+                      <td className="py-2.5 px-3"><StatusBadge status={b.status} /></td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {b.row_count} ({b.accepted_count}/{b.rejected_count}/{b.duplicate_count})
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button size="sm" variant="secondary" onClick={() => inspectBatch(b.batch_id)}>
+                            <Eye className="w-3 h-3" /> Periksa
+                          </Button>
+                          {hasPermission('data.write') && b.status === 'STAGED' && (
+                            <Button size="sm" variant="secondary" onClick={() => handleValidate(b.batch_id)}>
+                              <Play className="w-3 h-3" /> Validasi
+                            </Button>
+                          )}
+                          {hasPermission('data.write') && b.status === 'VALIDATED' && (
+                            <Button size="sm" variant="primary" onClick={() => handlePublish(b.batch_id)}>
+                              Publikasikan
+                            </Button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          </div>
-        )}
-      </Card>
+          )}
+        </Card>
+      )}
 
-      <Card
-        title="Reference Logistics Parameters"
-        provenance="CASE_REFERENCE"
-        action={
-          hasPermission('data.write') && (
-            <Button size="sm" variant="primary" onClick={() => setShowNewParam(true)}>
-              <Plus className="w-3.5 h-3.5" /> Add Parameter
-            </Button>
-          )
-        }
-      >
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
-              <tr>
-                <th className="py-2.5 px-3 font-semibold">Code</th>
-                <th className="py-2.5 px-3 font-semibold">Parameter</th>
-                <th className="py-2.5 px-3 font-semibold">Value</th>
-                <th className="py-2.5 px-3 font-semibold">Scope</th>
-                <th className="py-2.5 px-3 font-semibold">Status</th>
-                <th className="py-2.5 px-3 font-semibold">Note</th>
-                {hasPermission('data.write') && <th className="py-2.5 px-3 font-semibold text-right">Actions</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EEF2F6]">
-              {gov.parameters.map((p: any) => (
-                <tr key={p.parameter_id} className="hover:bg-[#F8FAFC]">
-                  <td className="py-2.5 px-3 font-mono font-semibold">
-                    {p.parameter_code} <span className="text-[#64748B]">v{p.version}</span>
-                  </td>
-                  <td className="py-2.5 px-3 font-medium text-[#0F172A]">{p.parameter_name}</td>
-                  <td className="py-2.5 px-3 font-mono tabular-nums">{p.value_text}</td>
-                  <td className="py-2.5 px-3">{p.market_scope}</td>
-                  <td className="py-2.5 px-3"><StatusBadge status={p.is_active ? 'ACTIVE' : 'INACTIVE'} /></td>
-                  <td className="py-2.5 px-3 text-[#64748B]">{p.limitation_note}</td>
-                  {hasPermission('data.write') && (
-                    <td className="py-2.5 px-3 text-right">
-                      {p.is_active === 1 && (
-                        <div className="inline-flex items-center gap-1.5">
-                          <Button size="sm" variant="secondary" onClick={() => setEditingParam({ ...p })}>
-                            <Edit3 className="w-3 h-3" /> Edit
-                          </Button>
-                          <Button size="sm" variant="secondary" onClick={() => handleDeactivateParam(p.parameter_id)}>
-                            Deactivate
-                          </Button>
-                        </div>
+      {activeSection === 'imports' && (
+        <Card
+          title={`Status Tugas (${jobs.length})`}
+          help="Worker menjalankan validasi impor, forecast, dan MRP di proses aplikasi."
+        >
+          {jobs.length === 0 ? (
+            <EmptyState title="Belum ada riwayat tugas" />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+                  <tr>
+                    <th className="py-2 px-3 font-semibold">ID Tugas</th>
+                    <th className="py-2 px-3 font-semibold">Jenis</th>
+                    <th className="py-2 px-3 font-semibold">Referensi</th>
+                    <th className="py-2 px-3 font-semibold">Status</th>
+                    <th className="py-2 px-3 font-semibold text-right">Progres</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF2F6]">
+                  {jobs.map((j) => (
+                    <tr key={j.job_id} className="hover:bg-[#F8FAFC]">
+                      <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{j.job_id}</td>
+                      <td className="py-2 px-3">{formatDomainToken(j.job_type)}</td>
+                      <td className="py-2 px-3 font-mono text-[#475569]">{j.request_ref || '—'}</td>
+                      <td className="py-2 px-3"><StatusBadge status={j.status} /></td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">{j.progress_pct ?? 0}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {showQuality && (
+        <>
+          <Card
+            title={`Rekonsiliasi Snapshot (${(gov.reconciliations || []).length})`}
+            help="Menentukan apakah data lama (Data utama) dipertahankan atau ditimpa oleh unggahan baru (Data masuk) saat publikasi."
+          >
+            {(gov.reconciliations || []).length === 0 ? (
+              <EmptyState title="Tidak ada konflik snapshot" />
+            ) : (
+              <div className="space-y-2.5">
+                {gov.reconciliations.map((rec: any) => (
+                  <div
+                    key={rec.reconciliation_id}
+                    className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-bold text-[#0F172A]">{rec.natural_key}</span>
+                        <StatusBadge status={rec.selected_snapshot || 'INCOMING'} />
+                        <span className="text-[#64748B]">Batch {rec.batch_id} vs {rec.comparison_snapshot_code}</span>
+                      </div>
+                      <div className="font-mono tabular-nums text-[#475569] mt-1">
+                        Utama: {formatNumber(rec.primary_value)} · Masuk: {formatNumber(rec.comparison_value)} · Selisih:{' '}
+                        {formatNumber(rec.variance)}
+                      </div>
+                      {rec.decision_note && <div className="text-[#475569] mt-0.5">Catatan: {rec.decision_note}</div>}
+                    </div>
+                    {hasPermission('data.write') && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          placeholder="Catatan keputusan..."
+                          value={reconNotes[rec.reconciliation_id] || ''}
+                          onChange={(e) => setReconNotes({ ...reconNotes, [rec.reconciliation_id]: e.target.value })}
+                          className="px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white w-48"
+                        />
+                        <Button size="sm" variant="secondary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'PRIMARY')}>
+                          Pertahankan Utama
+                        </Button>
+                        <Button size="sm" variant="primary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'INCOMING')}>
+                          Pakai Data Masuk
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card title={`Masalah Kualitas Data (${gov.qualityIssues.length})`}>
+            {gov.qualityIssues.length === 0 ? (
+              <EmptyState title="Tidak ada masalah kualitas data" />
+            ) : (
+              <div className="divide-y divide-[#EEF2F6]">
+                {gov.qualityIssues.map((q: any) => (
+                  <div key={q.issue_id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <span className="font-mono font-semibold">{q.row_reference}</span> ·{' '}
+                      <span className="text-[#991B1B]">{q.message}</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <StatusBadge status={q.resolution_status} />
+                      {hasPermission('data.write') && q.resolution_status === 'OPEN' && (
+                        <Button size="sm" variant="secondary" onClick={() => handleResolveIssue(q.issue_id)}>
+                          Terima Pengecualian
+                        </Button>
                       )}
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </>
+      )}
 
-      <Card title="Background Jobs Monitor" subtitle="Async workbook validation, forecast, and MRP runs.">
-        {jobs.length === 0 ? (
-          <EmptyState title="No background jobs" description="Long-running import validation and computation jobs appear here." />
-        ) : (
+      {showLineage && (
+        <Card
+          title="Pemeriksa Jejak Data"
+          help="Menelusuri asal dokumen, sheet, dan nomor baris hingga rencana permintaan dan produksi di hilir."
+          action={
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={lineageFilter.entityType}
+                onChange={(e) => {
+                  const next = { ...lineageFilter, entityType: e.target.value };
+                  setLineageFilter(next);
+                  loadLineage(next);
+                }}
+                className="px-2.5 py-1 border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="">Semua Entitas</option>
+                <option value="PUBLIC_SUPPLY_FACT">Fakta Pasok Publik</option>
+                <option value="OICA_BENCHMARK">Benchmark OICA</option>
+              </select>
+              <input
+                type="text"
+                placeholder="Kode dokumen..."
+                value={lineageFilter.sourceDocumentCode}
+                onChange={(e) => setLineageFilter({ ...lineageFilter, sourceDocumentCode: e.target.value })}
+                className="px-2.5 py-1 border border-[#CBD5E1] rounded-lg w-36 bg-white"
+              />
+              <Button size="sm" variant="secondary" onClick={() => loadLineage()}>
+                <Search className="w-3 h-3" /> Cari
+              </Button>
+            </div>
+          }
+        >
+          {lineageData ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                  <div className="text-[#64748B]">Forecast Hilir</div>
+                  <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5">
+                    {lineageData.downstream.forecastRunsCount}
+                  </div>
+                </div>
+                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                  <div className="text-[#64748B]">Rencana Permintaan</div>
+                  <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5">
+                    {lineageData.downstream.demandPlansCount}
+                  </div>
+                </div>
+                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                  <div className="text-[#64748B]">Rencana Produksi</div>
+                  <div className="font-mono font-bold text-base text-[#0F172A] mt-0.5">
+                    {lineageData.downstream.productionPlansCount}
+                  </div>
+                </div>
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0] sticky top-0">
+                    <tr>
+                      <th className="py-2 px-3 font-semibold">Entitas</th>
+                      <th className="py-2 px-3 font-semibold">Dokumen</th>
+                      <th className="py-2 px-3 font-semibold">Berkas / Sheet / Baris</th>
+                      <th className="py-2 px-3 font-semibold">Periode</th>
+                      <th className="py-2 px-3 font-semibold">Sumber</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF2F6]">
+                    {(lineageData.records || []).slice(0, 50).map((r: any) => (
+                      <tr key={r.lineage_id} className="hover:bg-[#F8FAFC]">
+                        <td className="py-2 px-3 font-mono">{formatDomainToken(r.entity_type)} ({r.entity_id})</td>
+                        <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{r.source_document_code}</td>
+                        <td className="py-2 px-3 text-[#475569]">
+                          {r.source_file} · {r.source_sheet_or_page} · {r.source_row_reference}
+                        </td>
+                        <td className="py-2 px-3 font-mono">{r.source_period}</td>
+                        <td className="py-2 px-3"><ProvenanceBadge status={r.data_status} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <LoadingState label="Memuat jejak data..." />
+          )}
+        </Card>
+      )}
+
+      {showParameters && (
+        <Card
+          title={`Katalog Parameter (${gov.parameters.length})`}
+          provenance="CASE_REFERENCE"
+          help="Parameter referensi logistik dan operasional (mis. massa kendaraan untuk estimasi CO2e). Perubahan menciptakan versi baru untuk menjaga ketertelusuran."
+          action={
+            hasPermission('data.write') && (
+              <Button size="sm" variant="primary" onClick={() => setShowNewParam(true)}>
+                <Plus className="w-3.5 h-3.5" /> Tambah Parameter
+              </Button>
+            )
+          }
+        >
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
                 <tr>
-                  <th className="py-2 px-3 font-semibold">Job ID</th>
-                  <th className="py-2 px-3 font-semibold">Type</th>
-                  <th className="py-2 px-3 font-semibold">Reference</th>
-                  <th className="py-2 px-3 font-semibold">Status</th>
-                  <th className="py-2 px-3 font-semibold text-right">Progress</th>
-                  <th className="py-2 px-3 font-semibold text-right">Action</th>
+                  <th className="py-2.5 px-3 font-semibold">Kode</th>
+                  <th className="py-2.5 px-3 font-semibold">Parameter</th>
+                  <th className="py-2.5 px-3 font-semibold">Nilai</th>
+                  <th className="py-2.5 px-3 font-semibold">Cakupan</th>
+                  <th className="py-2.5 px-3 font-semibold">Status</th>
+                  <th className="py-2.5 px-3 font-semibold">Catatan</th>
+                  {hasPermission('data.write') && <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EEF2F6]">
-                {jobs.map((j) => (
-                  <tr key={j.job_id} className="hover:bg-[#F8FAFC]">
-                    <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{j.job_id}</td>
-                    <td className="py-2 px-3">{formatDomainToken(j.job_type)}</td>
-                    <td className="py-2 px-3 font-mono text-[#475569]">{j.request_ref || '—'}</td>
-                    <td className="py-2 px-3"><StatusBadge status={j.status} /></td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums">{j.progress_pct ?? 0}%</td>
-                    <td className="py-2 px-3 text-right">
-                      {j.status === 'FAILED' && hasPermission('admin.users', 'data.write') && (
-                        <Button size="sm" variant="secondary" onClick={() => handleRetryJob(j.job_id)}>
-                          <RotateCcw className="w-3 h-3" /> Retry
-                        </Button>
-                      )}
+                {gov.parameters.map((p: any) => (
+                  <tr key={p.parameter_id} className="hover:bg-[#F8FAFC]">
+                    <td className="py-2.5 px-3 font-mono font-semibold">
+                      {p.parameter_code} <span className="text-[#64748B]">v{p.version}</span>
                     </td>
+                    <td className="py-2.5 px-3 font-medium text-[#0F172A]">{p.parameter_name}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums">{p.value_text}</td>
+                    <td className="py-2.5 px-3">{p.market_scope}</td>
+                    <td className="py-2.5 px-3"><StatusBadge status={p.is_active ? 'ACTIVE' : 'INACTIVE'} /></td>
+                    <td className="py-2.5 px-3 text-[#64748B]">{p.limitation_note}</td>
+                    {hasPermission('data.write') && (
+                      <td className="py-2.5 px-3 text-right">
+                        {p.is_active === 1 && (
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button size="sm" variant="secondary" onClick={() => setEditingParam({ ...p })}>
+                              <Edit3 className="w-3 h-3" /> Ubah
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => handleDeactivateParam(p.parameter_id)}>
+                              Nonaktifkan
+                            </Button>
+                          </div>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        )}
-      </Card>
+        </Card>
+      )}
 
-      <Modal open={Boolean(batchDetail)} title={`Import Batch Inspector · ${batchDetail?.batch_id || ''}`} onClose={() => setBatchDetail(null)}>
+      <Modal open={Boolean(batchDetail)} title={`Detail Batch · ${batchDetail?.batch_id || ''}`} onClose={() => setBatchDetail(null)}>
         {batchDetail && (
           <div className="space-y-4 text-xs">
             <div className="flex flex-wrap items-center gap-3 p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
               <span className="font-semibold text-[#0F172A]">{batchDetail.file_name}</span>
               <StatusBadge status={batchDetail.status} />
               <span className="font-mono text-[#475569]">
-                Accepted {batchDetail.accepted_count} · Rejected {batchDetail.rejected_count} · Duplicate {batchDetail.duplicate_count}
+                Diterima {batchDetail.accepted_count} · Ditolak {batchDetail.rejected_count} · Duplikat {batchDetail.duplicate_count}
               </span>
             </div>
 
             <div>
-              <div className="font-semibold text-[#0F172A] mb-1.5">Staged Rows ({(batchDetail.rows || []).length})</div>
+              <div className="font-semibold text-[#0F172A] mb-1.5">Baris Staging ({(batchDetail.rows || []).length})</div>
               <div className="overflow-x-auto max-h-52 overflow-y-auto border border-[#E2E8F0] rounded-lg">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0] sticky top-0">
                     <tr>
-                      <th className="py-2 px-2.5 font-semibold">Row</th>
+                      <th className="py-2 px-2.5 font-semibold">Baris</th>
                       <th className="py-2 px-2.5 font-semibold">Sheet</th>
-                      <th className="py-2 px-2.5 font-semibold">Validation</th>
-                      <th className="py-2 px-2.5 font-semibold">Normalized / Raw</th>
+                      <th className="py-2 px-2.5 font-semibold">Validasi</th>
+                      <th className="py-2 px-2.5 font-semibold">Data</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EEF2F6]">
@@ -1025,17 +1655,20 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
 
             {(batchDetail.issues || []).length > 0 && (
               <div>
-                <div className="font-semibold text-[#0F172A] mb-1.5">Batch Quality Issues ({batchDetail.issues.length})</div>
+                <div className="font-semibold text-[#0F172A] mb-1.5">Masalah Kualitas ({batchDetail.issues.length})</div>
                 <div className="space-y-1.5 max-h-36 overflow-y-auto">
                   {batchDetail.issues.map((q: any) => (
                     <div key={q.issue_id} className="p-2 bg-[#FEF2F2] border border-[#FECACA] rounded flex items-center justify-between gap-2">
                       <div>
-                        <span className="font-mono font-semibold">{q.row_reference}</span> · <span className="text-[#991B1B]">{q.message}</span>
+                        <span className="font-mono font-semibold">{q.row_reference}</span> ·{' '}
+                        <span className="text-[#991B1B]">{q.message}</span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <StatusBadge status={q.resolution_status} />
                         {hasPermission('data.write') && q.resolution_status === 'OPEN' && (
-                          <Button size="sm" variant="secondary" onClick={() => handleResolveIssue(q.issue_id)}>Accept</Button>
+                          <Button size="sm" variant="secondary" onClick={() => handleResolveIssue(q.issue_id)}>
+                            Terima
+                          </Button>
                         )}
                       </div>
                     </div>
@@ -1046,7 +1679,7 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
 
             {(batchDetail.reconciliations || []).length > 0 && (
               <div>
-                <div className="font-semibold text-[#0F172A] mb-1.5">Snapshot Reconciliations ({batchDetail.reconciliations.length})</div>
+                <div className="font-semibold text-[#0F172A] mb-1.5">Rekonsiliasi ({batchDetail.reconciliations.length})</div>
                 <div className="space-y-2">
                   {batchDetail.reconciliations.map((rec: any) => (
                     <div key={rec.reconciliation_id} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded space-y-2">
@@ -1055,19 +1688,24 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                         <StatusBadge status={rec.selected_snapshot || 'INCOMING'} />
                       </div>
                       <div className="font-mono text-[11px] text-[#475569]">
-                        Primary ({rec.comparison_snapshot_code}): {rec.primary_value} · Incoming: {rec.comparison_value} · Variance: {rec.variance}
+                        Utama ({rec.comparison_snapshot_code}): {rec.primary_value} · Masuk: {rec.comparison_value} · Selisih:{' '}
+                        {rec.variance}
                       </div>
                       {hasPermission('data.write') && (
                         <div className="flex flex-wrap items-center gap-2">
                           <input
                             type="text"
-                            placeholder="Decision note..."
+                            placeholder="Catatan keputusan..."
                             value={reconNotes[rec.reconciliation_id] || ''}
                             onChange={(e) => setReconNotes({ ...reconNotes, [rec.reconciliation_id]: e.target.value })}
                             className="px-2 py-1 border border-[#CBD5E1] rounded bg-white flex-1"
                           />
-                          <Button size="sm" variant="secondary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'PRIMARY')}>Primary</Button>
-                          <Button size="sm" variant="primary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'INCOMING')}>Incoming</Button>
+                          <Button size="sm" variant="secondary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'PRIMARY')}>
+                            Utama
+                          </Button>
+                          <Button size="sm" variant="primary" onClick={() => handleDecideReconciliation(rec.reconciliation_id, 'INCOMING')}>
+                            Masuk
+                          </Button>
                         </div>
                       )}
                     </div>
@@ -1079,75 +1717,148 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
         )}
       </Modal>
 
-      <Modal open={showNewParam} title="Add Reference / Operational Parameter" onClose={() => setShowNewParam(false)}>
+      <Modal open={showNewParam} title="Tambah Parameter" onClose={() => setShowNewParam(false)}>
         <form onSubmit={handleCreateParam} className="space-y-3 text-xs">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold mb-1">Parameter Code</label>
-              <input type="text" required value={newParam.parameterCode} onChange={(e) => setNewParam({ ...newParam, parameterCode: e.target.value })} placeholder="LOG_BUFFER_DAYS" className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" />
+              <label className="block font-semibold mb-1">Kode Parameter</label>
+              <input
+                type="text"
+                required
+                value={newParam.parameterCode}
+                onChange={(e) => setNewParam({ ...newParam, parameterCode: e.target.value })}
+                placeholder="LOG_BUFFER_DAYS"
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono"
+              />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Parameter Name</label>
-              <input type="text" required value={newParam.parameterName} onChange={(e) => setNewParam({ ...newParam, parameterName: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+              <label className="block font-semibold mb-1">Nama Parameter</label>
+              <input
+                type="text"
+                required
+                value={newParam.parameterName}
+                onChange={(e) => setNewParam({ ...newParam, parameterName: e.target.value })}
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+              />
             </div>
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block font-semibold mb-1">Value Text</label>
-              <input type="text" required value={newParam.valueText} onChange={(e) => setNewParam({ ...newParam, valueText: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+              <label className="block font-semibold mb-1">Teks Nilai</label>
+              <input
+                type="text"
+                required
+                value={newParam.valueText}
+                onChange={(e) => setNewParam({ ...newParam, valueText: e.target.value })}
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+              />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Numeric Value</label>
-              <input type="number" step="any" value={newParam.numericValue} onChange={(e) => setNewParam({ ...newParam, numericValue: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" />
+              <label className="block font-semibold mb-1">Nilai Numerik</label>
+              <input
+                type="number"
+                step="any"
+                value={newParam.numericValue}
+                onChange={(e) => setNewParam({ ...newParam, numericValue: e.target.value })}
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono"
+              />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Unit</label>
-              <input type="text" required value={newParam.unit} onChange={(e) => setNewParam({ ...newParam, unit: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+              <label className="block font-semibold mb-1">Satuan</label>
+              <input
+                type="text"
+                required
+                value={newParam.unit}
+                onChange={(e) => setNewParam({ ...newParam, unit: e.target.value })}
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+              />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold mb-1">Market Scope</label>
-              <input type="text" required value={newParam.marketScope} onChange={(e) => setNewParam({ ...newParam, marketScope: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+              <label className="block font-semibold mb-1">Cakupan Pasar</label>
+              <input
+                type="text"
+                required
+                value={newParam.marketScope}
+                onChange={(e) => setNewParam({ ...newParam, marketScope: e.target.value })}
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+              />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Provenance</label>
-              <select value={newParam.dataStatus} onChange={(e) => setNewParam({ ...newParam, dataStatus: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white">
-                <option value="SYNTHETIC">SYNTHETIC</option>
-                <option value="CASE_REFERENCE">CASE_REFERENCE</option>
+              <label className="block font-semibold mb-1">Klasifikasi</label>
+              <select
+                value={newParam.dataStatus}
+                onChange={(e) => setNewParam({ ...newParam, dataStatus: e.target.value })}
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="SYNTHETIC">Data Simulasi</option>
+                <option value="CASE_REFERENCE">Referensi Kasus</option>
               </select>
             </div>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Limitation / Governance Note</label>
-            <input type="text" value={newParam.limitationNote} onChange={(e) => setNewParam({ ...newParam, limitationNote: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+            <label className="block font-semibold mb-1">Catatan Batasan</label>
+            <input
+              type="text"
+              value={newParam.limitationNote}
+              onChange={(e) => setNewParam({ ...newParam, limitationNote: e.target.value })}
+              className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+            />
           </div>
-          <Button type="submit" variant="primary" className="w-full">Save Parameter</Button>
+          <Button type="submit" variant="primary" className="w-full">
+            Simpan Parameter
+          </Button>
         </form>
       </Modal>
 
-      <Modal open={Boolean(editingParam)} title={`Edit Parameter · ${editingParam?.parameter_code || ''}`} onClose={() => setEditingParam(null)}>
+      <Modal open={Boolean(editingParam)} title={`Ubah Parameter · ${editingParam?.parameter_code || ''}`} onClose={() => setEditingParam(null)}>
         {editingParam && (
           <form onSubmit={handleUpdateParam} className="space-y-3 text-xs">
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block font-semibold mb-1">Value Text</label>
-                <input type="text" required value={editingParam.value_text} onChange={(e) => setEditingParam({ ...editingParam, value_text: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+                <label className="block font-semibold mb-1">Teks Nilai</label>
+                <input
+                  type="text"
+                  required
+                  value={editingParam.value_text}
+                  onChange={(e) => setEditingParam({ ...editingParam, value_text: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Numeric Value</label>
-                <input type="number" step="any" value={editingParam.numeric_value ?? ''} onChange={(e) => setEditingParam({ ...editingParam, numeric_value: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" />
+                <label className="block font-semibold mb-1">Nilai Numerik</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={editingParam.numeric_value ?? ''}
+                  onChange={(e) => setEditingParam({ ...editingParam, numeric_value: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono"
+                />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Unit</label>
-                <input type="text" required value={editingParam.unit} onChange={(e) => setEditingParam({ ...editingParam, unit: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+                <label className="block font-semibold mb-1">Satuan</label>
+                <input
+                  type="text"
+                  required
+                  value={editingParam.unit}
+                  onChange={(e) => setEditingParam({ ...editingParam, unit: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                />
               </div>
             </div>
             <div>
-              <label className="block font-semibold mb-1">Limitation Note</label>
-              <input type="text" value={editingParam.limitation_note || ''} onChange={(e) => setEditingParam({ ...editingParam, limitation_note: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" />
+              <label className="block font-semibold mb-1">Catatan Batasan</label>
+              <input
+                type="text"
+                value={editingParam.limitation_note || ''}
+                onChange={(e) => setEditingParam({ ...editingParam, limitation_note: e.target.value })}
+                className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+              />
             </div>
-            <Button type="submit" variant="primary" className="w-full">Publish New Version</Button>
+            <Button type="submit" variant="primary" className="w-full">
+              Aktifkan Versi Baru
+            </Button>
           </form>
         )}
       </Modal>
@@ -1155,11 +1866,10 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
   );
 }
 
-const REGION_SCOPES = ['GLOBAL', 'JAPAN', 'NORTH_AMERICA', 'EUROPE', 'ASIA', 'LATIN_AMERICA'];
-type MasterEntityType = 'MODEL' | 'PART' | 'WAREHOUSE' | 'DEALER' | 'CARRIER';
-
 export function AdminPage({ initialSection }: { initialSection?: string }) {
   const { hasPermission } = useAuth();
+  const canManage = hasPermission('admin.users');
+  const canReadAudit = hasPermission('audit.read', 'admin.users');
   const [userData, setUserData] = useState<any>(null);
   const [rolesData, setRolesData] = useState<any>(null);
   const [settings, setSettings] = useState<any>(null);
@@ -1182,12 +1892,23 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
   const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
 
   const [masterTab, setMasterTab] = useState<MasterEntityType>('MODEL');
-  const [showNewMaster, setShowNewMaster] = useState(false);
-  const [newMaster, setNewMaster] = useState<Record<string, string>>({});
+  const [masterModalMode, setMasterModalMode] = useState<'CREATE' | 'EDIT' | null>(null);
+  const [editingMasterId, setEditingMasterId] = useState<string | null>(null);
+  const [masterForm, setMasterForm] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
+  const regionScopeOptions = useMemo(() => {
+    const raw: any[] = masterData?.regions || [];
+    if (raw.length > 0) {
+      return raw.map((r) => ({ code: r.region_code as string, label: formatDomainToken(r.region_code) || r.region_name }));
+    }
+    return FALLBACK_REGION_CODES.map((code) => ({ code, label: formatDomainToken(code) }));
+  }, [masterData]);
+
+  const defaultRegionId = masterData?.regions?.[0]?.region_id || '';
+
   const loadAudit = (params = auditQuery) => {
-    if (!hasPermission('audit.read', 'admin.users')) return;
+    if (!canReadAudit) return;
     const sp = new URLSearchParams();
     sp.set('page', String(params.page));
     sp.set('page_size', '25');
@@ -1197,7 +1918,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
   };
 
   const load = () => {
-    if (hasPermission('admin.users')) {
+    if (canManage) {
       apiFetch('/admin/users').then(setUserData).catch(() => {});
       apiFetch('/admin/roles').then(setRolesData).catch(() => {});
       apiFetch('/admin/settings')
@@ -1229,11 +1950,11 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         method: 'POST',
         body: { ...newUser, supplierId: newUser.supplierId || null },
       });
-      setMsg({ tone: 'success', text: `User ${newUser.email} provisioned.` });
+      setMsg({ tone: 'success', text: `Akun ${newUser.email} berhasil dibuat.` });
       setNewUser({ email: '', displayName: '', roleId: 'ROLE_SALES_PLANNER', supplierId: '', regionScope: 'GLOBAL', password: '' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Unable to create user.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal membuat akun pengguna.' });
     }
   };
 
@@ -1251,10 +1972,10 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         },
       });
       setEditingUser(null);
-      setMsg({ tone: 'success', text: 'User account updated.' });
+      setMsg({ tone: 'success', text: 'Akun pengguna diperbarui.' });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to update user.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal memperbarui akun.' });
     }
   };
 
@@ -1266,7 +1987,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
       });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to update user.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal mengubah status akun.' });
     }
   };
 
@@ -1279,10 +2000,10 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         body: { permissionCodes: selectedPerms },
       });
       setEditingRole(null);
-      setMsg({ tone: 'success', text: `Permissions updated for ${editingRole.role_name}.` });
+      setMsg({ tone: 'success', text: `Izin peran ${editingRole.role_name} diperbarui.` });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to update role permissions.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menyimpan izin peran.' });
     }
   };
 
@@ -1294,7 +2015,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
       });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to update workflow setting.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal mengubah kebijakan.' });
     }
   };
 
@@ -1304,26 +2025,128 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         method: 'PATCH',
         body: { settingValue: sysValues[key] ?? '' },
       });
-      setMsg({ tone: 'success', text: `Saved setting ${key}.` });
+      setMsg({ tone: 'success', text: `Pengaturan ${key} disimpan.` });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to save system setting.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menyimpan pengaturan.' });
     }
   };
 
-  const handleCreateMaster = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await apiFetch(`/admin/master-data/${masterTab}`, {
-        method: 'POST',
-        body: newMaster,
+  const openCreateMaster = () => {
+    setEditingMasterId(null);
+    const defaults: Record<MasterEntityType, Record<string, string>> = {
+      MODEL: { modelCode: '', modelName: '', variantCode: 'STD', categoryName: 'Hybrid SUV', abcClass: 'A' },
+      PART: { partCode: '', partName: '', category: 'POWERTRAIN', unit: 'units' },
+      WAREHOUSE: { warehouseCode: '', warehouseName: '', warehouseType: 'MIXED', regionId: defaultRegionId, locationLabel: '' },
+      FACTORY: { factoryCode: '', factoryName: '', regionId: defaultRegionId, locationLabel: '', processScope: 'Perakitan Akhir' },
+      DEALER: { dealerCode: '', dealerName: '', regionId: defaultRegionId, warehouseId: '', locationLabel: '' },
+      CARRIER: { carrierCode: '', carrierName: '', supportedModes: 'ROAD,SEA' },
+      SUPPLIER: { supplierCode: '', supplierName: '', regionId: defaultRegionId, category: 'POWERTRAIN', contactName: '', contactEmail: '' },
+    };
+    setMasterForm(defaults[masterTab]);
+    setMasterModalMode('CREATE');
+  };
+
+  const openEditMaster = (raw: any) => {
+    if (masterTab === 'MODEL') {
+      setEditingMasterId(raw.model_id);
+      setMasterForm({
+        modelCode: raw.model_code || '',
+        modelName: raw.model_name || '',
+        variantCode: raw.variant_code || 'STD',
+        categoryName: raw.category_name || '',
+        abcClass: raw.abc_class || 'A',
       });
-      setShowNewMaster(false);
-      setNewMaster({});
-      setMsg({ tone: 'success', text: `${formatDomainToken(masterTab)} added to master data.` });
+    } else if (masterTab === 'PART') {
+      setEditingMasterId(raw.part_id);
+      setMasterForm({
+        partCode: raw.part_code || '',
+        partName: raw.part_name || '',
+        category: raw.category || '',
+        unit: raw.unit || 'units',
+      });
+    } else if (masterTab === 'WAREHOUSE') {
+      setEditingMasterId(raw.warehouse_id);
+      setMasterForm({
+        warehouseCode: raw.warehouse_code || '',
+        warehouseName: raw.warehouse_name || '',
+        warehouseType: raw.warehouse_type || 'MIXED',
+        regionId: raw.region_id || defaultRegionId,
+        locationLabel: raw.location_label || '',
+      });
+    } else if (masterTab === 'FACTORY') {
+      setEditingMasterId(raw.factory_id);
+      setMasterForm({
+        factoryCode: raw.factory_code || '',
+        factoryName: raw.factory_name || '',
+        regionId: raw.region_id || defaultRegionId,
+        locationLabel: raw.location_label || '',
+        processScope: raw.process_scope || '',
+      });
+    } else if (masterTab === 'DEALER') {
+      setEditingMasterId(raw.dealer_id);
+      setMasterForm({
+        dealerCode: raw.dealer_code || '',
+        dealerName: raw.dealer_name || '',
+        regionId: raw.region_id || defaultRegionId,
+        warehouseId: raw.warehouse_id || '',
+        locationLabel: raw.location_label || '',
+      });
+    } else if (masterTab === 'CARRIER') {
+      setEditingMasterId(raw.carrier_id);
+      setMasterForm({
+        carrierCode: raw.carrier_code || '',
+        carrierName: raw.carrier_name || '',
+        supportedModes: raw.supported_modes || 'ROAD',
+      });
+    } else if (masterTab === 'SUPPLIER') {
+      setEditingMasterId(raw.supplier_id);
+      setMasterForm({
+        supplierCode: raw.supplier_code || '',
+        supplierName: raw.supplier_name || '',
+        regionId: raw.region_id || defaultRegionId,
+        category: raw.category || '',
+        contactName: raw.contact_name || '',
+        contactEmail: raw.contact_email || '',
+      });
+    }
+    setMasterModalMode('EDIT');
+  };
+
+  const handleSaveMaster = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    try {
+      const payload = { ...masterForm };
+      if (masterTab === 'DEALER' && !payload.warehouseId) {
+        delete payload.warehouseId;
+      }
+      if (masterModalMode === 'EDIT' && editingMasterId) {
+        delete payload.modelCode;
+        delete payload.partCode;
+        delete payload.warehouseCode;
+        delete payload.factoryCode;
+        delete payload.dealerCode;
+        delete payload.carrierCode;
+        delete payload.supplierCode;
+        await apiFetch(`/admin/master-data/${masterTab}/${editingMasterId}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        setMsg({ tone: 'success', text: `${formatDomainToken(masterTab)} berhasil diperbarui.` });
+      } else {
+        await apiFetch(`/admin/master-data/${masterTab}`, {
+          method: 'POST',
+          body: payload,
+        });
+        setMsg({ tone: 'success', text: `${formatDomainToken(masterTab)} berhasil ditambahkan.` });
+      }
+      setMasterModalMode(null);
+      setEditingMasterId(null);
+      setMasterForm({});
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to create master record.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal menyimpan data master.' });
     }
   };
 
@@ -1335,146 +2158,227 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
       });
       load();
     } catch (err) {
-      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Failed to update master record.' });
+      setMsg({ tone: 'error', text: err instanceof ApiError ? err.message : 'Gagal mengubah status data master.' });
     }
   };
 
-  const masterRows =
-    masterData &&
-    (masterTab === 'MODEL'
-      ? masterData.models.map((m: any) => ({ id: m.model_id, code: m.model_code, name: m.model_name, meta: `${m.category_name} · Class ${m.abc_class}`, status: m.status }))
-      : masterTab === 'PART'
-      ? masterData.parts.map((p: any) => ({ id: p.part_id, code: p.part_code, name: p.part_name, meta: `${p.category} · ${p.unit}`, status: p.status }))
-      : masterTab === 'WAREHOUSE'
-      ? masterData.warehouses.map((w: any) => ({ id: w.warehouse_id, code: w.warehouse_code, name: w.warehouse_name, meta: `${w.warehouse_type} · ${w.location_label}`, status: w.status }))
-      : masterTab === 'DEALER'
-      ? masterData.dealers.map((d: any) => ({ id: d.dealer_id, code: d.dealer_code, name: d.dealer_name, meta: d.location_label, status: d.status }))
-      : masterData.carriers.map((c: any) => ({ id: c.carrier_id, code: c.carrier_code, name: c.carrier_name, meta: c.supported_modes, status: c.status })));
+  const masterRows = useMemo(() => {
+    if (!masterData) return [];
+    if (masterTab === 'MODEL') {
+      return (masterData.models || []).map((m: any) => ({
+        id: m.model_id,
+        code: m.model_code,
+        name: m.model_name,
+        meta: `${m.category_name} · Kelas ${m.abc_class}`,
+        status: m.status,
+        raw: m,
+      }));
+    }
+    if (masterTab === 'PART') {
+      return (masterData.parts || []).map((p: any) => ({
+        id: p.part_id,
+        code: p.part_code,
+        name: p.part_name,
+        meta: `${p.category} · ${p.unit}`,
+        status: p.status,
+        raw: p,
+      }));
+    }
+    if (masterTab === 'WAREHOUSE') {
+      return (masterData.warehouses || []).map((w: any) => ({
+        id: w.warehouse_id,
+        code: w.warehouse_code,
+        name: w.warehouse_name,
+        meta: `${formatDomainToken(w.warehouse_type)} · ${w.location_label}`,
+        status: w.status,
+        raw: w,
+      }));
+    }
+    if (masterTab === 'FACTORY') {
+      return (masterData.factories || []).map((f: any) => ({
+        id: f.factory_id,
+        code: f.factory_code,
+        name: f.factory_name,
+        meta: `${f.process_scope || 'Manufaktur'} · ${f.location_label}`,
+        status: f.status,
+        raw: f,
+      }));
+    }
+    if (masterTab === 'DEALER') {
+      return (masterData.dealers || []).map((d: any) => ({
+        id: d.dealer_id,
+        code: d.dealer_code,
+        name: d.dealer_name,
+        meta: d.location_label,
+        status: d.status,
+        raw: d,
+      }));
+    }
+    if (masterTab === 'CARRIER') {
+      return (masterData.carriers || []).map((c: any) => ({
+        id: c.carrier_id,
+        code: c.carrier_code,
+        name: c.carrier_name,
+        meta: c.supported_modes,
+        status: c.status,
+        raw: c,
+      }));
+    }
+    return (masterData.suppliers || []).map((s: any) => ({
+      id: s.supplier_id,
+      code: s.supplier_code,
+      name: s.supplier_name,
+      meta: `${s.category} · ${s.contact_email}`,
+      status: s.status,
+      raw: s,
+    }));
+  }, [masterData, masterTab]);
+
+  const tabs = canManage
+    ? [
+        { key: 'users', label: 'Pengguna', to: '/app/admin/users' },
+        { key: 'roles', label: 'Peran & Izin', to: '/app/admin/roles' },
+        { key: 'master-data', label: 'Data Master', to: '/app/admin/master-data' },
+        { key: 'workflow-settings', label: 'Kebijakan Alur Kerja', to: '/app/admin/workflow-settings' },
+        { key: 'system-settings', label: 'Pengaturan Sistem', to: '/app/admin/system-settings' },
+        { key: 'audit-logs', label: 'Log Audit', to: '/app/admin/audit-logs' },
+      ]
+    : [{ key: 'audit-logs', label: 'Log Audit', to: '/app/admin/audit-logs' }];
+  const activeSection = canManage ? initialSection || 'users' : 'audit-logs';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Administration & Activity Log"
-        subtitle="Manage team accounts, roles, master data, system settings, and audit records."
+        title={canManage ? 'Administrasi' : 'Log Audit'}
+        help={
+          canManage
+            ? 'Kelola akun internal/pemasok, matriks izin peran, katalog data master, kebijakan persetujuan, pengaturan sistem, dan log audit.'
+            : 'Riwayat aktivitas audit dan transisi alur kerja yang tercatat pada sistem.'
+        }
       />
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        {[
-          { key: 'users', label: 'Users', to: '/app/admin/users' },
-          { key: 'roles', label: 'Roles & Permissions', to: '/app/admin/roles' },
-          { key: 'master-data', label: 'Master Data', to: '/app/admin/master-data' },
-          { key: 'workflow-settings', label: 'Approval Policies', to: '/app/admin/workflow-settings' },
-          { key: 'system-settings', label: 'System Parameters', to: '/app/admin/system-settings' },
-          { key: 'audit-logs', label: 'Audit Logs', to: '/app/admin/audit-logs' },
-        ].map((tab) => {
-          const isCurrent = (initialSection || 'users') === tab.key;
-          return (
-            <Link
-              key={tab.key}
-              to={tab.to}
-              className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
-                isCurrent
-                  ? 'bg-[#3979C9] text-white border-[#3979C9]'
-                  : 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F8FAFC]'
-              }`}
-            >
-              {tab.label}
-            </Link>
-          );
-        })}
-      </div>
+
+      {tabs.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {tabs.map((tab) => {
+            const isCurrent = activeSection === tab.key;
+            return (
+              <Link
+                key={tab.key}
+                to={tab.to}
+                className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
+                  isCurrent
+                    ? 'bg-[#3979C9] text-white border-[#3979C9]'
+                    : 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                {tab.label}
+              </Link>
+            );
+          })}
+        </div>
+      )}
+
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
-      {userData && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <Card title="Provision New User" className="lg:col-span-4">
-            <form onSubmit={handleCreateUser} className="space-y-3">
+      {activeSection === 'users' && userData && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <Card title="Buat Akun Pengguna" className="lg:col-span-4">
+            <form onSubmit={handleCreateUser} className="space-y-3 text-xs">
               <div>
-                <label className="block text-xs font-semibold mb-1">Email</label>
+                <label className="block font-semibold mb-1">Email</label>
                 <input
                   type="email"
                   required
                   value={newUser.email}
                   onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
-                  className="w-full px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg"
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Display Name</label>
+                <label className="block font-semibold mb-1">Nama Tampilan</label>
                 <input
                   type="text"
                   required
                   value={newUser.displayName}
                   onChange={(e) => setNewUser({ ...newUser, displayName: e.target.value })}
-                  className="w-full px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg"
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Role</label>
+                  <label className="block font-semibold mb-1">Peran</label>
                   <select
                     value={newUser.roleId}
                     onChange={(e) => setNewUser({ ...newUser, roleId: e.target.value })}
-                    className="w-full px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                   >
                     {userData.roles.map((r: any) => (
-                      <option key={r.role_id} value={r.role_id}>{r.role_name}</option>
+                      <option key={r.role_id} value={r.role_id}>
+                        {r.role_name}
+                      </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Region Scope</label>
+                  <label className="block font-semibold mb-1">Cakupan Wilayah</label>
                   <select
                     value={newUser.regionScope}
                     onChange={(e) => setNewUser({ ...newUser, regionScope: e.target.value })}
-                    className="w-full px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                   >
-                    {REGION_SCOPES.map((rs) => (
-                      <option key={rs} value={rs}>{formatDomainToken(rs)}</option>
+                    {regionScopeOptions.map((rs) => (
+                      <option key={rs.code} value={rs.code}>
+                        {rs.label}
+                      </option>
                     ))}
                   </select>
                 </div>
               </div>
               {newUser.roleId === 'ROLE_SUPPLIER_PORTAL' && (
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Assigned Supplier</label>
+                  <label className="block font-semibold mb-1">Pemasok Terkait</label>
                   <select
                     value={newUser.supplierId}
                     onChange={(e) => setNewUser({ ...newUser, supplierId: e.target.value })}
-                    className="w-full px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                     required
                   >
-                    <option value="">Select supplier...</option>
+                    <option value="">Pilih pemasok...</option>
                     {(masterData?.suppliers || []).map((s: any) => (
-                      <option key={s.supplier_id} value={s.supplier_id}>{s.supplier_name} ({s.supplier_code})</option>
+                      <option key={s.supplier_id} value={s.supplier_id}>
+                        {s.supplier_name} ({s.supplier_code})
+                      </option>
                     ))}
                   </select>
                 </div>
               )}
               <div>
-                <label className="block text-xs font-semibold mb-1">Initial Password (min 10 chars)</label>
+                <label className="block font-semibold mb-1">Kata Sandi Awal (min. 10 karakter)</label>
                 <input
                   type="password"
                   required
                   minLength={10}
                   value={newUser.password}
                   onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                  className="w-full px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg"
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
                 />
               </div>
-              <Button type="submit" variant="primary" className="w-full">Provision Account</Button>
+              <Button type="submit" variant="primary" size="sm" className="w-full">
+                Buat Akun
+              </Button>
             </form>
           </Card>
 
-          <Card title="Provisioned Accounts" className="lg:col-span-8">
+          <Card title={`Daftar Akun (${userData.users.length})`} className="lg:col-span-8">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
                   <tr>
-                    <th className="py-2.5 px-3 font-semibold">User</th>
-                    <th className="py-2.5 px-3 font-semibold">Role</th>
-                    <th className="py-2.5 px-3 font-semibold">Scope</th>
+                    <th className="py-2.5 px-3 font-semibold">Pengguna</th>
+                    <th className="py-2.5 px-3 font-semibold">Peran</th>
+                    <th className="py-2.5 px-3 font-semibold">Cakupan</th>
                     <th className="py-2.5 px-3 font-semibold">Status</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F6]">
@@ -1485,15 +2389,17 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
                         <div className="font-mono text-[11px] text-[#64748B]">{u.email}</div>
                       </td>
                       <td className="py-2.5 px-3 text-[#475569]">{u.role_name || formatDomainToken(u.role_code)}</td>
-                      <td className="py-2.5 px-3 font-mono text-[#475569]">{u.supplier_id || (u.region_scope ? formatDomainToken(u.region_scope) : 'Global')}</td>
+                      <td className="py-2.5 px-3 font-mono text-[#475569]">
+                        {u.supplier_id || (u.region_scope ? formatDomainToken(u.region_scope) : 'Global')}
+                      </td>
                       <td className="py-2.5 px-3"><StatusBadge status={u.status} /></td>
                       <td className="py-2.5 px-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           <Button size="sm" variant="secondary" onClick={() => setEditingUser({ ...u })}>
-                            <Edit3 className="w-3 h-3" /> Edit
+                            <Edit3 className="w-3 h-3" /> Ubah
                           </Button>
                           <Button size="sm" variant="secondary" onClick={() => toggleUserStatus(u)}>
-                            {u.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
+                            {u.status === 'ACTIVE' ? 'Nonaktifkan' : 'Aktifkan'}
                           </Button>
                         </div>
                       </td>
@@ -1506,14 +2412,20 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         </div>
       )}
 
-      {rolesData && (
-        <Card title="Role Permissions Matrix" subtitle="Configure granular permissions per operational role (System Administrator remains protected).">
+      {activeSection === 'roles' && rolesData && (
+        <Card
+          title="Matriks Izin Peran"
+          help="Atur hak akses granular untuk setiap peran operasional. Peran Administrator Sistem terkunci agar akses pemulihan tetap terjaga."
+        >
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {rolesData.roles.map((r: any) => (
-              <div key={r.role_id} className="p-3.5 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] flex items-center justify-between gap-3">
+              <div
+                key={r.role_id}
+                className="p-3.5 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] flex items-center justify-between gap-3"
+              >
                 <div>
                   <div className="text-xs font-semibold text-[#0F172A]">{r.role_name}</div>
-                  <div className="text-[11px] text-[#64748B] mt-0.5 font-mono">{r.permissions.length} permissions</div>
+                  <div className="text-[11px] text-[#64748B] mt-0.5 font-mono">{r.permissions.length} izin</div>
                 </div>
                 <Button
                   size="sm"
@@ -1524,7 +2436,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
                     setSelectedPerms([...r.permissions]);
                   }}
                 >
-                  <KeyRound className="w-3 h-3" /> {r.role_code === 'SYSTEM_ADMIN' ? 'Locked' : 'Permissions'}
+                  <KeyRound className="w-3 h-3" /> {r.role_code === 'SYSTEM_ADMIN' ? 'Terkunci' : 'Atur Izin'}
                 </Button>
               </div>
             ))}
@@ -1532,98 +2444,111 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         </Card>
       )}
 
-      {settings && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card title="Approval Policies">
-            <div className="space-y-2.5">
-              {settings.workflowSettings.map((ws: any) => (
-                <div key={ws.setting_id} className="p-3 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-semibold text-[#0F172A]">{formatDomainToken(ws.entity_type)}</div>
-                    <div className="text-[11px] text-[#64748B] mt-0.5">Self-approval: {ws.prevent_self_approval ? 'Blocked' : 'Allowed'}</div>
-                  </div>
-                  <Button size="sm" variant="secondary" onClick={() => toggleSelfApproval(ws)}>
-                    <RefreshCw className="w-3 h-3" /> Toggle
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          <Card title="System Parameters" subtitle="Platform upload limits, retention, and operational thresholds.">
-            <div className="space-y-2.5">
-              {(settings.systemSettings || []).map((ss: any) => (
-                <div key={ss.setting_key} className="p-3 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-mono font-semibold text-[#0F172A] flex items-center gap-1.5">
-                      <Settings className="w-3 h-3 text-[#3979C9]" /> {ss.setting_key}
-                    </div>
-                    <div className="text-[11px] text-[#64748B] truncate">{ss.description || 'System configuration key'}</div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <input
-                      type="text"
-                      value={sysValues[ss.setting_key] ?? ''}
-                      onChange={(e) => setSysValues({ ...sysValues, [ss.setting_key]: e.target.value })}
-                      className="w-24 px-2 py-1 border border-[#CBD5E1] rounded-lg bg-white font-mono text-xs"
-                    />
-                    <Button size="sm" variant="secondary" onClick={() => handleSaveSystemSetting(ss.setting_key)}>
-                      Save
-                    </Button>
+      {activeSection === 'workflow-settings' && settings && (
+        <Card
+          title="Kebijakan Persetujuan"
+          help="Mengatur apakah pengaju dokumen diperbolehkan menyetujui pengajuannya sendiri untuk masing-masing tipe entitas."
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {settings.workflowSettings.map((ws: any) => (
+              <div
+                key={ws.setting_id}
+                className="p-3 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] flex items-center justify-between gap-3"
+              >
+                <div>
+                  <div className="text-xs font-semibold text-[#0F172A]">{formatDomainToken(ws.entity_type)}</div>
+                  <div className="text-[11px] text-[#64748B] mt-0.5">
+                    Persetujuan mandiri: {ws.prevent_self_approval ? 'Diblokir' : 'Diizinkan'}
                   </div>
                 </div>
-              ))}
-            </div>
-          </Card>
-        </div>
+                <Button size="sm" variant="secondary" onClick={() => toggleSelfApproval(ws)}>
+                  <RefreshCw className="w-3 h-3" /> Ubah
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
       )}
 
-      {masterData && (
+      {activeSection === 'system-settings' && settings && (
         <Card
-          title="Master Data Catalog"
-          subtitle="Manage synthetic demo vehicles, parts, warehouses, dealers, and carriers."
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              {(['MODEL', 'PART', 'WAREHOUSE', 'DEALER', 'CARRIER'] as MasterEntityType[]).map((t) => (
-                <Button key={t} size="sm" variant={masterTab === t ? 'primary' : 'secondary'} onClick={() => setMasterTab(t)}>
-                  {formatDomainToken(t)}s
-                </Button>
-              ))}
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  setNewMaster({});
-                  setShowNewMaster(true);
-                }}
+          title="Pengaturan Sistem"
+          help="Konfigurasi batas unggahan berkas, retensi data, dan ambang operasional sistem."
+        >
+          <div className="space-y-2.5">
+            {(settings.systemSettings || []).map((ss: any) => (
+              <div
+                key={ss.setting_key}
+                className="p-3 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] flex items-center justify-between gap-3 text-xs"
               >
-                <Plus className="w-3.5 h-3.5" /> Add {formatDomainToken(masterTab)}
-              </Button>
-            </div>
+                <div className="min-w-0">
+                  <div className="font-mono font-semibold text-[#0F172A] flex items-center gap-1.5">
+                    <Settings className="w-3 h-3 text-[#3979C9]" /> {ss.setting_key}
+                  </div>
+                  <div className="text-[11px] text-[#64748B] truncate">{ss.description || 'Kunci konfigurasi sistem'}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    type="text"
+                    value={sysValues[ss.setting_key] ?? ''}
+                    onChange={(e) => setSysValues({ ...sysValues, [ss.setting_key]: e.target.value })}
+                    className="w-28 px-2 py-1 border border-[#CBD5E1] rounded-lg bg-white font-mono text-xs"
+                  />
+                  <Button size="sm" variant="secondary" onClick={() => handleSaveSystemSetting(ss.setting_key)}>
+                    Simpan
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {activeSection === 'master-data' && masterData && (
+        <Card
+          title="Katalog Data Master"
+          help="Kelola entitas master secara dinamis (tambah, ubah, aktif/nonaktif) tanpa memerlukan file Excel baru."
+          action={
+            <Button size="sm" variant="primary" onClick={openCreateMaster}>
+              <Plus className="w-3.5 h-3.5" /> Tambah {formatDomainToken(masterTab)}
+            </Button>
           }
         >
-          <div className="overflow-x-auto max-h-72 overflow-y-auto">
+          <div className="flex flex-wrap items-center gap-1.5 mb-4">
+            {MASTER_ENTITY_TABS.map((t) => (
+              <Button key={t} size="sm" variant={masterTab === t ? 'primary' : 'secondary'} onClick={() => setMasterTab(t)}>
+                {formatDomainToken(t)}
+              </Button>
+            ))}
+          </div>
+
+          <div className="overflow-x-auto max-h-96 overflow-y-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0] sticky top-0">
                 <tr>
-                  <th className="py-2 px-3 font-semibold">Code</th>
-                  <th className="py-2 px-3 font-semibold">Name</th>
-                  <th className="py-2 px-3 font-semibold">Details</th>
+                  <th className="py-2 px-3 font-semibold">Kode</th>
+                  <th className="py-2 px-3 font-semibold">Nama</th>
+                  <th className="py-2 px-3 font-semibold">Rincian</th>
                   <th className="py-2 px-3 font-semibold">Status</th>
-                  <th className="py-2 px-3 font-semibold text-right">Action</th>
+                  <th className="py-2 px-3 font-semibold text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EEF2F6]">
-                {(masterRows || []).map((row: any) => (
+                {masterRows.map((row: any) => (
                   <tr key={row.id} className="hover:bg-[#F8FAFC]">
                     <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{row.code}</td>
                     <td className="py-2 px-3 font-medium">{row.name}</td>
                     <td className="py-2 px-3 text-[#475569]">{row.meta}</td>
                     <td className="py-2 px-3"><StatusBadge status={row.status} /></td>
-                    <td className="py-2 px-3 text-right">
-                      <Button size="sm" variant="secondary" onClick={() => toggleMasterStatus(masterTab, row.id, row.status)}>
-                        {row.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
-                      </Button>
+                    <td className="py-2 px-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button size="sm" variant="secondary" onClick={() => openEditMaster(row.raw)}>
+                          <Edit3 className="w-3 h-3" /> Ubah
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={() => toggleMasterStatus(masterTab, row.id, row.status)}>
+                          {row.status === 'ACTIVE' ? 'Nonaktifkan' : 'Aktifkan'}
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1633,17 +2558,16 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         </Card>
       )}
 
-      {audit && (
+      {activeSection === 'audit-logs' && audit && (
         <Card
-          title="Activity & Workflow Log"
-          subtitle="Searchable, paginated record of authentication, approvals, stock movements, and policy changes."
+          title="Aktivitas & Alur Kerja"
           action={
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <Button size="sm" variant={auditView === 'AUDIT' ? 'primary' : 'secondary'} onClick={() => setAuditView('AUDIT')}>
-                <Database className="w-3 h-3" /> Audit Logs ({audit.pagination?.total ?? audit.auditLogs.length})
+                <Database className="w-3 h-3" /> Log Audit ({audit.pagination?.total ?? audit.auditLogs.length})
               </Button>
               <Button size="sm" variant={auditView === 'WORKFLOW' ? 'primary' : 'secondary'} onClick={() => setAuditView('WORKFLOW')}>
-                Workflow Events ({(audit.workflowEvents || []).length})
+                Peristiwa Alur Kerja ({(audit.workflowEvents || []).length})
               </Button>
             </div>
           }
@@ -1653,7 +2577,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <input
                   type="text"
-                  placeholder="Search actor email, entity ID, or action..."
+                  placeholder="Cari email, ID entitas, atau aksi..."
                   value={auditQuery.q}
                   onChange={(e) => setAuditQuery({ ...auditQuery, q: e.target.value, page: 1 })}
                   className="px-3 py-1.5 border border-[#CBD5E1] rounded-lg w-64"
@@ -1667,37 +2591,41 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
                   }}
                   className="px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
                 >
-                  <option value="">All Entities</option>
-                  <option value="DEMAND_PLAN">Demand Plan</option>
-                  <option value="PURCHASE_ORDER">Purchase Order</option>
-                  <option value="PRODUCTION_PLAN">Production Plan</option>
-                  <option value="STOCK_TRANSFER">Stock Transfer</option>
-                  <option value="SHIPMENT">Shipment</option>
-                  <option value="USER">User</option>
-                  <option value="APPROVAL">Approval</option>
+                  <option value="">Semua Entitas</option>
+                  <option value="DEMAND_PLAN">Rencana Permintaan</option>
+                  <option value="PURCHASE_ORDER">Pesanan Pembelian</option>
+                  <option value="PRODUCTION_PLAN">Rencana Produksi</option>
+                  <option value="STOCK_TRANSFER">Transfer Stok</option>
+                  <option value="SHIPMENT">Pengiriman</option>
+                  <option value="USER">Pengguna</option>
+                  <option value="APPROVAL">Persetujuan</option>
                 </select>
                 <Button size="sm" variant="secondary" onClick={() => loadAudit({ ...auditQuery, page: 1 })}>
-                  <Search className="w-3 h-3" /> Search
+                  <Search className="w-3 h-3" /> Cari
                 </Button>
               </div>
               <div className="overflow-x-auto max-h-96 overflow-y-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0] sticky top-0">
                     <tr>
-                      <th className="py-2.5 px-3 font-semibold">Timestamp</th>
-                      <th className="py-2.5 px-3 font-semibold">Actor</th>
-                      <th className="py-2.5 px-3 font-semibold">Action</th>
-                      <th className="py-2.5 px-3 font-semibold">Entity</th>
-                      <th className="py-2.5 px-3 font-semibold">Notes</th>
+                      <th className="py-2.5 px-3 font-semibold">Waktu</th>
+                      <th className="py-2.5 px-3 font-semibold">Pelaku</th>
+                      <th className="py-2.5 px-3 font-semibold">Aksi</th>
+                      <th className="py-2.5 px-3 font-semibold">Entitas</th>
+                      <th className="py-2.5 px-3 font-semibold">Catatan</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EEF2F6]">
                     {audit.auditLogs.map((l: any) => (
                       <tr key={l.audit_id} className="hover:bg-[#F8FAFC]">
-                        <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] text-[#64748B]">{l.occurred_at.slice(0, 19).replace('T', ' ')}</td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] text-[#64748B]">
+                          {l.occurred_at.slice(0, 19).replace('T', ' ')}
+                        </td>
                         <td className="py-2.5 px-3 text-[#0F172A]">{l.actor_email}</td>
                         <td className="py-2.5 px-3 font-semibold text-[#0F172A]">{formatDomainToken(l.action)}</td>
-                        <td className="py-2.5 px-3 text-[#475569]">{formatDomainToken(l.entity_type)} ({l.entity_id})</td>
+                        <td className="py-2.5 px-3 text-[#475569]">
+                          {formatDomainToken(l.entity_type)} ({l.entity_id})
+                        </td>
                         <td className="py-2.5 px-3 text-[#475569]">{l.reason || l.request_id}</td>
                       </tr>
                     ))}
@@ -1707,7 +2635,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
               {audit.pagination && (
                 <div className="flex items-center justify-between text-xs text-[#64748B] pt-2">
                   <span>
-                    Page {audit.pagination.page} of {audit.pagination.totalPages} ({audit.pagination.total} records)
+                    Halaman {audit.pagination.page} dari {audit.pagination.totalPages} ({audit.pagination.total} catatan)
                   </span>
                   <div className="flex items-center gap-2">
                     <Button
@@ -1720,7 +2648,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
                         loadAudit(next);
                       }}
                     >
-                      Previous
+                      Sebelumnya
                     </Button>
                     <Button
                       size="sm"
@@ -1732,7 +2660,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
                         loadAudit(next);
                       }}
                     >
-                      Next
+                      Selanjutnya
                     </Button>
                   </div>
                 </div>
@@ -1743,20 +2671,26 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0] sticky top-0">
                   <tr>
-                    <th className="py-2 px-3 font-semibold">Timestamp</th>
-                    <th className="py-2 px-3 font-semibold">Entity</th>
-                    <th className="py-2 px-3 font-semibold">Event</th>
-                    <th className="py-2 px-3 font-semibold">Transition</th>
-                    <th className="py-2 px-3 font-semibold">Actor</th>
+                    <th className="py-2 px-3 font-semibold">Waktu</th>
+                    <th className="py-2 px-3 font-semibold">Entitas</th>
+                    <th className="py-2 px-3 font-semibold">Peristiwa</th>
+                    <th className="py-2 px-3 font-semibold">Perubahan Status</th>
+                    <th className="py-2 px-3 font-semibold">Pelaku</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F6]">
                   {(audit.workflowEvents || []).map((ev: any) => (
                     <tr key={ev.event_id} className="hover:bg-[#F8FAFC]">
-                      <td className="py-2 px-3 font-mono text-[11px] text-[#64748B]">{ev.occurred_at?.slice(0, 19).replace('T', ' ')}</td>
-                      <td className="py-2 px-3 font-mono">{formatDomainToken(ev.entity_type)} ({ev.entity_id})</td>
+                      <td className="py-2 px-3 font-mono text-[11px] text-[#64748B]">
+                        {ev.occurred_at?.slice(0, 19).replace('T', ' ')}
+                      </td>
+                      <td className="py-2 px-3 font-mono">
+                        {formatDomainToken(ev.aggregate_type)} ({ev.aggregate_id})
+                      </td>
                       <td className="py-2 px-3 font-semibold">{formatDomainToken(ev.event_type)}</td>
-                      <td className="py-2 px-3">{ev.previous_status || 'NEW'} → {ev.new_status}</td>
+                      <td className="py-2 px-3">
+                        {ev.previous_status ? formatStatusLabel(ev.previous_status) : 'Baru'} → {formatStatusLabel(ev.new_status)}
+                      </td>
                       <td className="py-2 px-3 font-mono text-[#475569]">{ev.actor_id}</td>
                     </tr>
                   ))}
@@ -1767,44 +2701,65 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
         </Card>
       )}
 
-      <Modal open={Boolean(editingUser)} title={`Edit User · ${editingUser?.email || ''}`} onClose={() => setEditingUser(null)}>
+      <Modal open={Boolean(editingUser)} title={`Ubah Pengguna · ${editingUser?.email || ''}`} onClose={() => setEditingUser(null)}>
         {editingUser && (
           <form onSubmit={handleSaveUserEdit} className="space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold mb-1">Role</label>
-                <select value={editingUser.role_id} onChange={(e) => setEditingUser({ ...editingUser, role_id: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white">
+                <label className="block font-semibold mb-1">Peran</label>
+                <select
+                  value={editingUser.role_id}
+                  onChange={(e) => setEditingUser({ ...editingUser, role_id: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                >
                   {userData?.roles.map((r: any) => (
-                    <option key={r.role_id} value={r.role_id}>{r.role_name}</option>
+                    <option key={r.role_id} value={r.role_id}>
+                      {r.role_name}
+                    </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block font-semibold mb-1">Region Scope</label>
-                <select value={editingUser.region_scope || 'GLOBAL'} onChange={(e) => setEditingUser({ ...editingUser, region_scope: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white">
-                  {REGION_SCOPES.map((rs) => (
-                    <option key={rs} value={rs}>{formatDomainToken(rs)}</option>
+                <label className="block font-semibold mb-1">Cakupan Wilayah</label>
+                <select
+                  value={editingUser.region_scope || 'GLOBAL'}
+                  onChange={(e) => setEditingUser({ ...editingUser, region_scope: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                >
+                  {regionScopeOptions.map((rs) => (
+                    <option key={rs.code} value={rs.code}>
+                      {rs.label}
+                    </option>
                   ))}
                 </select>
               </div>
             </div>
             {editingUser.role_id === 'ROLE_SUPPLIER_PORTAL' && (
               <div>
-                <label className="block font-semibold mb-1">Assigned Supplier</label>
-                <select value={editingUser.supplier_id || ''} onChange={(e) => setEditingUser({ ...editingUser, supplier_id: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white" required>
-                  <option value="">Select supplier...</option>
+                <label className="block font-semibold mb-1">Pemasok Terkait</label>
+                <select
+                  value={editingUser.supplier_id || ''}
+                  onChange={(e) => setEditingUser({ ...editingUser, supplier_id: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  required
+                >
+                  <option value="">Pilih pemasok...</option>
                   {(masterData?.suppliers || []).map((s: any) => (
-                    <option key={s.supplier_id} value={s.supplier_id}>{s.supplier_name}</option>
+                    <option key={s.supplier_id} value={s.supplier_id}>
+                      {s.supplier_name}
+                    </option>
                   ))}
                 </select>
               </div>
             )}
-            <Button type="submit" variant="primary" className="w-full">Save Account Changes</Button>
+            <Button type="submit" variant="primary" className="w-full">
+              Simpan Perubahan
+            </Button>
           </form>
         )}
       </Modal>
 
-      <Modal open={Boolean(editingRole)} title={`Role Permissions · ${editingRole?.role_name || ''}`} onClose={() => setEditingRole(null)}>
+      <Modal open={Boolean(editingRole)} title={`Izin Peran · ${editingRole?.role_name || ''}`} onClose={() => setEditingRole(null)}>
         {editingRole && rolesData && (
           <form onSubmit={handleSaveRolePermissions} className="space-y-3 text-xs">
             <div className="max-h-72 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 p-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
@@ -1830,72 +2785,442 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
                 );
               })}
             </div>
-            <Button type="submit" variant="primary" className="w-full">Save Role Permissions</Button>
+            <Button type="submit" variant="primary" className="w-full">
+              Simpan Izin Peran
+            </Button>
           </form>
         )}
       </Modal>
 
-      <Modal open={showNewMaster} title={`Add Master ${formatDomainToken(masterTab)}`} onClose={() => setShowNewMaster(false)}>
-        <form onSubmit={handleCreateMaster} className="space-y-3 text-xs">
+      <Modal
+        open={Boolean(masterModalMode)}
+        title={`${masterModalMode === 'EDIT' ? 'Ubah' : 'Tambah'} ${formatDomainToken(masterTab)}`}
+        onClose={() => {
+          setMasterModalMode(null);
+          setEditingMasterId(null);
+        }}
+      >
+        <form onSubmit={handleSaveMaster} className="space-y-3 text-xs">
           {masterTab === 'MODEL' && (
             <>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Model Code</label><input required type="text" value={newMaster.modelCode || ''} onChange={(e) => setNewMaster({ ...newMaster, modelCode: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" /></div>
-                <div><label className="block font-semibold mb-1">Model Name</label><input required type="text" value={newMaster.modelName || ''} onChange={(e) => setNewMaster({ ...newMaster, modelName: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+                <div>
+                  <label className="block font-semibold mb-1">Kode Model</label>
+                  <input
+                    required
+                    disabled={masterModalMode === 'EDIT'}
+                    type="text"
+                    value={masterForm.modelCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, modelCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono disabled:bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Nama Model</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.modelName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, modelName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Category</label><input type="text" value={newMaster.categoryName || 'Hybrid SUV'} onChange={(e) => setNewMaster({ ...newMaster, categoryName: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
-                <div><label className="block font-semibold mb-1">ABC Class</label><select value={newMaster.abcClass || 'A'} onChange={(e) => setNewMaster({ ...newMaster, abcClass: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"><option value="A">A</option><option value="B">B</option><option value="C">C</option></select></div>
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Varian</label>
+                  <input
+                    type="text"
+                    value={masterForm.variantCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, variantCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Kategori</label>
+                  <input
+                    type="text"
+                    value={masterForm.categoryName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, categoryName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Kelas ABC</label>
+                  <select
+                    value={masterForm.abcClass || 'A'}
+                    onChange={(e) => setMasterForm({ ...masterForm, abcClass: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    <option value="A">A</option>
+                    <option value="B">B</option>
+                    <option value="C">C</option>
+                  </select>
+                </div>
               </div>
             </>
           )}
+
           {masterTab === 'PART' && (
             <>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Part Code</label><input required type="text" value={newMaster.partCode || ''} onChange={(e) => setNewMaster({ ...newMaster, partCode: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" /></div>
-                <div><label className="block font-semibold mb-1">Part Name</label><input required type="text" value={newMaster.partName || ''} onChange={(e) => setNewMaster({ ...newMaster, partName: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+                <div>
+                  <label className="block font-semibold mb-1">Kode Komponen</label>
+                  <input
+                    required
+                    disabled={masterModalMode === 'EDIT'}
+                    type="text"
+                    value={masterForm.partCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, partCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono disabled:bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Nama Komponen</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.partName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, partName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Category</label><input type="text" value={newMaster.category || 'POWERTRAIN'} onChange={(e) => setNewMaster({ ...newMaster, category: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
-                <div><label className="block font-semibold mb-1">Unit</label><input type="text" value={newMaster.unit || 'units'} onChange={(e) => setNewMaster({ ...newMaster, unit: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+                <div>
+                  <label className="block font-semibold mb-1">Kategori</label>
+                  <input
+                    type="text"
+                    value={masterForm.category || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, category: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Satuan</label>
+                  <input
+                    type="text"
+                    value={masterForm.unit || 'units'}
+                    onChange={(e) => setMasterForm({ ...masterForm, unit: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
               </div>
             </>
           )}
+
           {masterTab === 'WAREHOUSE' && (
             <>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Warehouse Code</label><input required type="text" value={newMaster.warehouseCode || ''} onChange={(e) => setNewMaster({ ...newMaster, warehouseCode: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" /></div>
-                <div><label className="block font-semibold mb-1">Warehouse Name</label><input required type="text" value={newMaster.warehouseName || ''} onChange={(e) => setNewMaster({ ...newMaster, warehouseName: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+                <div>
+                  <label className="block font-semibold mb-1">Kode Gudang</label>
+                  <input
+                    required
+                    disabled={masterModalMode === 'EDIT'}
+                    type="text"
+                    value={masterForm.warehouseCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, warehouseCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono disabled:bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Nama Gudang</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.warehouseName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, warehouseName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Type</label><select value={newMaster.warehouseType || 'MIXED'} onChange={(e) => setNewMaster({ ...newMaster, warehouseType: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"><option value="MIXED">Mixed</option><option value="PARTS">Parts</option><option value="VEHICLE">Vehicle</option></select></div>
-                <div><label className="block font-semibold mb-1">Region</label><select value={newMaster.regionId || 'REG_JP'} onChange={(e) => setNewMaster({ ...newMaster, regionId: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white">{(masterData?.regions || []).map((r: any) => <option key={r.region_id} value={r.region_id}>{r.region_name}</option>)}</select></div>
+                <div>
+                  <label className="block font-semibold mb-1">Tipe Gudang</label>
+                  <select
+                    value={masterForm.warehouseType || 'MIXED'}
+                    onChange={(e) => setMasterForm({ ...masterForm, warehouseType: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    {WAREHOUSE_TYPES.map((wt) => (
+                      <option key={wt.value} value={wt.value}>
+                        {wt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Wilayah</label>
+                  <select
+                    value={masterForm.regionId || defaultRegionId}
+                    onChange={(e) => setMasterForm({ ...masterForm, regionId: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    {(masterData?.regions || []).map((r: any) => (
+                      <option key={r.region_id} value={r.region_id}>
+                        {r.region_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div><label className="block font-semibold mb-1">Location Label</label><input type="text" value={newMaster.locationLabel || ''} onChange={(e) => setNewMaster({ ...newMaster, locationLabel: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+              <div>
+                <label className="block font-semibold mb-1">Lokasi</label>
+                <input
+                  type="text"
+                  value={masterForm.locationLabel || ''}
+                  onChange={(e) => setMasterForm({ ...masterForm, locationLabel: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                />
+              </div>
             </>
           )}
+
+          {masterTab === 'FACTORY' && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Kode Pabrik</label>
+                  <input
+                    required
+                    disabled={masterModalMode === 'EDIT'}
+                    type="text"
+                    value={masterForm.factoryCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, factoryCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono disabled:bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Nama Pabrik</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.factoryName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, factoryName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Wilayah</label>
+                  <select
+                    value={masterForm.regionId || defaultRegionId}
+                    onChange={(e) => setMasterForm({ ...masterForm, regionId: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    {(masterData?.regions || []).map((r: any) => (
+                      <option key={r.region_id} value={r.region_id}>
+                        {r.region_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Cakupan Proses</label>
+                  <input
+                    type="text"
+                    value={masterForm.processScope || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, processScope: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Lokasi</label>
+                <input
+                  type="text"
+                  value={masterForm.locationLabel || ''}
+                  onChange={(e) => setMasterForm({ ...masterForm, locationLabel: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                />
+              </div>
+            </>
+          )}
+
           {masterTab === 'DEALER' && (
             <>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Dealer Code</label><input required type="text" value={newMaster.dealerCode || ''} onChange={(e) => setNewMaster({ ...newMaster, dealerCode: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" /></div>
-                <div><label className="block font-semibold mb-1">Dealer Name</label><input required type="text" value={newMaster.dealerName || ''} onChange={(e) => setNewMaster({ ...newMaster, dealerName: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+                <div>
+                  <label className="block font-semibold mb-1">Kode Dealer</label>
+                  <input
+                    required
+                    disabled={masterModalMode === 'EDIT'}
+                    type="text"
+                    value={masterForm.dealerCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, dealerCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono disabled:bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Nama Dealer</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.dealerName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, dealerName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Region</label><select value={newMaster.regionId || 'REG_JP'} onChange={(e) => setNewMaster({ ...newMaster, regionId: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white">{(masterData?.regions || []).map((r: any) => <option key={r.region_id} value={r.region_id}>{r.region_name}</option>)}</select></div>
-                <div><label className="block font-semibold mb-1">Location Label</label><input type="text" value={newMaster.locationLabel || ''} onChange={(e) => setNewMaster({ ...newMaster, locationLabel: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+                <div>
+                  <label className="block font-semibold mb-1">Wilayah</label>
+                  <select
+                    value={masterForm.regionId || defaultRegionId}
+                    onChange={(e) => setMasterForm({ ...masterForm, regionId: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    {(masterData?.regions || []).map((r: any) => (
+                      <option key={r.region_id} value={r.region_id}>
+                        {r.region_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Gudang Dealer (opsional)</label>
+                  <select
+                    value={masterForm.warehouseId || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, warehouseId: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    <option value="">Otomatis / Tidak ditetapkan</option>
+                    {(masterData?.warehouses || []).map((w: any) => (
+                      <option key={w.warehouse_id} value={w.warehouse_id}>
+                        {w.warehouse_code} · {w.warehouse_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Lokasi</label>
+                <input
+                  type="text"
+                  value={masterForm.locationLabel || ''}
+                  onChange={(e) => setMasterForm({ ...masterForm, locationLabel: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                />
               </div>
             </>
           )}
+
           {masterTab === 'CARRIER' && (
             <>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Carrier Code</label><input required type="text" value={newMaster.carrierCode || ''} onChange={(e) => setNewMaster({ ...newMaster, carrierCode: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono" /></div>
-                <div><label className="block font-semibold mb-1">Carrier Name</label><input required type="text" value={newMaster.carrierName || ''} onChange={(e) => setNewMaster({ ...newMaster, carrierName: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+                <div>
+                  <label className="block font-semibold mb-1">Kode Ekspedisi</label>
+                  <input
+                    required
+                    disabled={masterModalMode === 'EDIT'}
+                    type="text"
+                    value={masterForm.carrierCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, carrierCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono disabled:bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Nama Ekspedisi</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.carrierName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, carrierName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
               </div>
-              <div><label className="block font-semibold mb-1">Supported Modes</label><input type="text" value={newMaster.supportedModes || 'ROAD,SEA'} onChange={(e) => setNewMaster({ ...newMaster, supportedModes: e.target.value })} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg" /></div>
+              <div>
+                <label className="block font-semibold mb-1">Moda Didukung</label>
+                <input
+                  type="text"
+                  value={masterForm.supportedModes || 'ROAD,SEA'}
+                  onChange={(e) => setMasterForm({ ...masterForm, supportedModes: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono"
+                />
+              </div>
             </>
           )}
-          <Button type="submit" variant="primary" className="w-full">Create Master Record</Button>
+
+          {masterTab === 'SUPPLIER' && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Kode Pemasok</label>
+                  <input
+                    required
+                    disabled={masterModalMode === 'EDIT'}
+                    type="text"
+                    value={masterForm.supplierCode || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, supplierCode: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg font-mono disabled:bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Nama Pemasok</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.supplierName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, supplierName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Wilayah</label>
+                  <select
+                    value={masterForm.regionId || defaultRegionId}
+                    onChange={(e) => setMasterForm({ ...masterForm, regionId: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    {(masterData?.regions || []).map((r: any) => (
+                      <option key={r.region_id} value={r.region_id}>
+                        {r.region_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Kategori</label>
+                  <input
+                    type="text"
+                    value={masterForm.category || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, category: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Nama Kontak</label>
+                  <input
+                    required
+                    type="text"
+                    value={masterForm.contactName || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, contactName: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Email Kontak</label>
+                  <input
+                    required
+                    type="email"
+                    value={masterForm.contactEmail || ''}
+                    onChange={(e) => setMasterForm({ ...masterForm, contactEmail: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          <Button type="submit" variant="primary" className="w-full">
+            {masterModalMode === 'EDIT' ? 'Simpan Perubahan' : 'Simpan Data Master'}
+          </Button>
         </form>
       </Modal>
     </div>
