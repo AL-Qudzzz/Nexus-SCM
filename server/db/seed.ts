@@ -141,6 +141,46 @@ const ROLE_PERMISSION_MAP: Record<string, string[]> = {
   ],
 };
 
+const PUBLIC_SUPPLIER_AGGREGATES: [string, string, string, number, string][] = [
+  ['SAGG-2023', 'FY2023', 'Total suppliers (Tier 1)', 11167, 'Total Tier-1 count reported in SDB25; see source for the reporting scope.'],
+  ['SAGG-2023-JP-PARTS', 'FY2023', 'Japan (parts)', 477, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2023-OVERSEAS-PARTS', 'FY2023', 'Overseas (parts)', 3034, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2023-JP-OTHER', 'FY2023', 'Japan (equipment, logistics, etc.)', 1267, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2023-OVERSEAS-OTHER', 'FY2023', 'Overseas (equipment, logistics, etc.)', 6389, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2024', 'FY2024', 'Total suppliers (Tier 1)', 11349, 'Total Tier-1 count reported in SDB25; see source for the reporting scope.'],
+  ['SAGG-2024-JP-PARTS', 'FY2024', 'Japan (parts)', 480, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2024-OVERSEAS-PARTS', 'FY2024', 'Overseas (parts)', 2978, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2024-JP-OTHER', 'FY2024', 'Japan (equipment, logistics, etc.)', 1264, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2024-OVERSEAS-OTHER', 'FY2024', 'Overseas (equipment, logistics, etc.)', 6627, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2025', 'FY2025', 'Total suppliers (Tier 1)', 11759, 'Scope: Toyota Motor Corporation and 20 overseas companies (SDB25 footnote 27).'],
+  ['SAGG-2025-JP', 'FY2025', 'Japan (parts)', 487, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2025-OVERSEAS-PARTS', 'FY2025', 'Overseas (parts)', 3013, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2025-JP-OTHER', 'FY2025', 'Japan (equipment, logistics, etc.)', 1267, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+  ['SAGG-2025-OVERSEAS-OTHER', 'FY2025', 'Overseas (equipment, logistics, etc.)', 6992, 'Category count reported in SDB25; not an individual supplier performance metric.'],
+];
+
+async function upsertPublicSupplierAggregates(db: DbClient): Promise<void> {
+  for (const [id, year, category, count, scope] of PUBLIC_SUPPLIER_AGGREGATES) {
+    await db.run(
+      `INSERT INTO public_supplier_aggregates (aggregate_id, fiscal_year, category, supplier_count, scope_footnote, source_document_code, source_page, data_status)
+       VALUES (?, ?, ?, ?, ?, 'SDB25', 'B Supply Chain', 'REAL_PUBLIC')
+       ON CONFLICT (aggregate_id) DO UPDATE SET
+         fiscal_year = excluded.fiscal_year,
+         category = excluded.category,
+         supplier_count = excluded.supplier_count,
+         scope_footnote = excluded.scope_footnote,
+         source_document_code = excluded.source_document_code,
+         source_page = excluded.source_page,
+         data_status = excluded.data_status`,
+      id,
+      year,
+      category,
+      count,
+      scope
+    );
+  }
+}
+
 function generateMonthlySeries(
   startYear: number,
   startMonth: number,
@@ -166,20 +206,104 @@ function generateMonthlySeries(
   return rows;
 }
 
+export const SEEDED_DEMO_EMAILS = [
+  'admin@scmnexus.demo',
+  'sales@scmnexus.demo',
+  'procurement@scmnexus.demo',
+  'production@scmnexus.demo',
+  'warehouse@scmnexus.demo',
+  'logistics@scmnexus.demo',
+  'supplier.a@scmnexus.demo',
+  'supplier.b@scmnexus.demo',
+  'auditor@scmnexus.demo',
+] as const;
+
 export function getDemoSeedPassword(): string {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Demo account credentials are unavailable in production.');
+  }
   return process.env.SEED_DEMO_PASSWORD || 'ScmNexusDemo!2026';
 }
 
-export async function seedDatabase(db: DbClient): Promise<void> {
+type SeedOptions = {
+  production?: boolean;
+  initialAdmin?: { email?: string; password?: string; displayName?: string };
+};
+
+type ProductionAdmin = { email: string; password: string; displayName: string };
+
+function resolveProductionAdmin(options: SeedOptions): ProductionAdmin | null {
+  const email = (options.initialAdmin?.email ?? process.env.INITIAL_ADMIN_EMAIL ?? '').trim().toLowerCase();
+  const password = options.initialAdmin?.password ?? process.env.INITIAL_ADMIN_PASSWORD ?? '';
+  const displayName = (options.initialAdmin?.displayName ?? process.env.INITIAL_ADMIN_NAME ?? 'SCM Nexus Administrator').trim();
+  if (!email && !password) return null;
+  if (!email || !password || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD must be provided as valid credentials.');
+  }
+  if (email.endsWith('@scmnexus.demo')) {
+    throw new Error('Production administrator email must not use the @scmnexus.demo domain.');
+  }
+  if (password.length < 16) {
+    throw new Error('INITIAL_ADMIN_PASSWORD must be at least 16 characters long.');
+  }
+  if (!displayName) throw new Error('INITIAL_ADMIN_NAME cannot be empty.');
+  return { email, password, displayName };
+}
+
+async function ensureProductionAdmin(db: DbClient, initialAdmin: ProductionAdmin | null): Promise<void> {
+  const activeAdmin = await db.get(
+    `SELECT u.user_id FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE r.role_code = 'SYSTEM_ADMIN' AND u.status = 'ACTIVE'
+       AND lower(u.email) NOT LIKE '%@scmnexus.demo'
+     LIMIT 1`
+  );
+
+  if (!activeAdmin) {
+    if (!initialAdmin) {
+      throw new Error('Production requires an active non-demo System Administrator. Configure INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD to bootstrap one.');
+    }
+    const existingUser = await db.get('SELECT user_id FROM users WHERE lower(email) = ?', initialAdmin.email);
+    if (existingUser) {
+      throw new Error('INITIAL_ADMIN_EMAIL is already assigned to a different account.');
+    }
+    const now = new Date().toISOString();
+    await db.run(
+      `INSERT INTO users (user_id, email, password_hash, display_name, role_id, supplier_id, region_scope, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'ROLE_SYSTEM_ADMIN', NULL, 'GLOBAL', 'ACTIVE', ?, ?)`,
+      `USR-BOOTSTRAP-${crypto.randomUUID()}`,
+      initialAdmin.email,
+      hashPassword(initialAdmin.password),
+      initialAdmin.displayName,
+      now,
+      now
+    );
+  }
+
+  await db.run(
+    `UPDATE users SET status = 'INACTIVE', updated_at = ?
+     WHERE lower(email) LIKE '%@scmnexus.demo' AND status = 'ACTIVE'`,
+    new Date().toISOString()
+  );
+}
+
+export async function seedDatabase(db: DbClient, options: SeedOptions = {}): Promise<void> {
+  const production = options.production ?? process.env.NODE_ENV === 'production';
+  const initialAdmin = production ? resolveProductionAdmin(options) : null;
   const existingRole = await db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM roles');
   if (Number(existingRole?.cnt ?? 0) > 0) {
     await ensureV2SeedExtensions(db);
+    if (production) await ensureProductionAdmin(db, initialAdmin);
     return;
   }
 
+  if (production && !initialAdmin) {
+    throw new Error('A fresh production database requires INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD; demo users are never seeded in production.');
+  }
+
   const now = '2026-10-01T08:00:00.000Z';
-  const seedPassword = getDemoSeedPassword();
-  const defaultHash = hashPassword(seedPassword);
+  const defaultHash = production ? hashPassword(initialAdmin!.password) : hashPassword(getDemoSeedPassword());
+  const seedAdminEmail = production ? initialAdmin!.email : 'admin@scmnexus.demo';
 
   await withTransaction(db, async () => {
     for (const r of ROLES) {
@@ -222,6 +346,11 @@ export async function seedDatabase(db: DbClient): Promise<void> {
       ['REG_EU', 'EUROPE', 'Europe', 'POST_2022_01'],
       ['REG_ASIA', 'ASIA', 'Asia (incl. China)', 'POST_2022_01'],
       ['REG_CN', 'CHINA', 'China', 'POST_2022_01'],
+      ['REG_LA', 'LATIN_AMERICA', 'Latin America', 'POST_2022_01'],
+      ['REG_OC', 'OCEANIA', 'Oceania', 'POST_2022_01'],
+      ['REG_ME', 'MIDDLE_EAST', 'Middle East', 'POST_2022_01'],
+      ['REG_AF', 'AFRICA', 'Africa', 'POST_2022_01'],
+      ['REG_OTH', 'OTHER', 'Other Regions', 'POST_2022_01'],
     ];
     for (const r of regions) {
       await db.run(
@@ -275,7 +404,7 @@ export async function seedDatabase(db: DbClient): Promise<void> {
       );
     }
 
-    const users: [string, string, string, string, string | null, string][] = [
+    const demoUsers: [string, string, string, string, string | null, string][] = [
       ['USR-ADMIN', 'admin@scmnexus.demo', 'Aiko Watanabe (System Admin)', 'ROLE_SYSTEM_ADMIN', null, 'GLOBAL'],
       ['USR-SALES', 'sales@scmnexus.demo', 'Renjiro Tanaka (Sales Planner)', 'ROLE_SALES_PLANNER', null, 'GLOBAL'],
       ['USR-PROC', 'procurement@scmnexus.demo', 'Mei Lin (Procurement Officer)', 'ROLE_PROCUREMENT_OFFICER', null, 'GLOBAL'],
@@ -286,16 +415,27 @@ export async function seedDatabase(db: DbClient): Promise<void> {
       ['USR-SUP-B', 'supplier.b@scmnexus.demo', 'Haruka Sato (Supplier B)', 'ROLE_SUPPLIER_PORTAL', 'SUP-002', 'JAPAN'],
       ['USR-AUD', 'auditor@scmnexus.demo', 'Hiroshi Kimura (Management Auditor)', 'ROLE_MANAGEMENT_AUDITOR', null, 'GLOBAL'],
     ];
+    const users: [string, string, string, string, string | null, string][] = demoUsers.map(
+      ([id, email, name, roleId, supId, scope]) =>
+        production && id === 'USR-ADMIN'
+          ? [id, initialAdmin!.email, initialAdmin!.displayName, roleId, supId, scope]
+          : [id, email, name, roleId, supId, scope]
+    );
     for (const [id, email, name, roleId, supId, scope] of users) {
+      const disabledDemoAccount = production && email.endsWith('@scmnexus.demo');
+      const passwordHash = disabledDemoAccount
+        ? hashPassword(crypto.randomBytes(32).toString('hex'))
+        : defaultHash;
       await db.run(
-        "INSERT INTO users (user_id, email, password_hash, display_name, role_id, supplier_id, region_scope, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
+        'INSERT INTO users (user_id, email, password_hash, display_name, role_id, supplier_id, region_scope, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         id,
         email,
-        defaultHash,
+        passwordHash,
         name,
         roleId,
         supId,
         scope,
+        disabledDemoAccount ? 'INACTIVE' : 'ACTIVE',
         now,
         now
       );
@@ -309,6 +449,7 @@ export async function seedDatabase(db: DbClient): Promise<void> {
       ['WFS-ADJ', 'STOCK_ADJUSTMENT', 'WAREHOUSE_STAFF', 1],
       ['WFS-TRANSFER', 'STOCK_TRANSFER', 'WAREHOUSE_STAFF', 1],
       ['WFS-ALLOC', 'ALLOCATION_PLAN', 'LOGISTICS_COORDINATOR', 1],
+      ['WFS-DEALER-SWAP', 'DEALER_STOCK_SWAP', 'WAREHOUSE_STAFF', 1],
     ];
     for (const w of wfSettings) {
       await db.run(
@@ -339,10 +480,14 @@ export async function seedDatabase(db: DbClient): Promise<void> {
       ['DOC-IR24', 'IR24', 'Toyota Integrated Report 2024', 'IR24.pdf', 'CORPORATE_STRATEGY', 'FY2024', 'Global Electrified & Production Outlook', 'REAL_PUBLIC', 'Electrification strategy & regional supply chain context.', 'sha256:ir24-seed'],
       ['DOC-TOM16', 'TOM16', 'Toyota Operations & Logistics Reference Case', 'TOM16_Reference.pdf', 'CASE_REFERENCE', 'Reference Baseline', 'Lead time, batch, and transport factors', 'CASE_REFERENCE', 'Literature benchmark parameters only; not official 2026 operational rates.', 'sha256:tom16-seed'],
       ['DOC-OICA26', 'OICA26', 'OICA World Motor Vehicle Production Statistics', 'OICA_2025_2026.xlsx', 'OICA_BENCHMARK', '2025-2026 YTD', 'Industry Global & Country Totals', 'INDUSTRY_CONTEXT', 'Industry-wide production context; strictly separated from Toyota actuals.', 'sha256:oica26-seed'],
+      ['DOC-DEMO-TOYOTA', 'DEMO-TOYOTA', 'Synthetic Toyota Demo Series', 'generated-demo-data', 'SYNTHETIC_DEMO', 'Demo baseline', 'Illustrative demand and production series', 'SYNTHETIC', 'Formula-generated demo values; not Toyota disclosures. Import a verified source workbook for official facts.', 'sha256:synthetic-toyota-demo-v1'],
+      ['DOC-DEMO-OICA', 'DEMO-OICA', 'Synthetic Industry Benchmark Demo', 'generated-demo-data', 'SYNTHETIC_DEMO', 'Demo baseline', 'Illustrative industry context', 'SYNTHETIC', 'Illustrative benchmark values; not OICA statistics.', 'sha256:synthetic-oica-demo-v1'],
+      ['DOC-USER-INPUT-SUPPLY', 'USER-INPUT', 'Manual Operational Supply & Sales Entries', 'operational-crud', 'OPERATIONAL_CRUD', 'Dynamic operational input', 'User-managed monthly and annual supply/sales/production/export figures', 'SYNTHETIC', 'Operational CRUD entries created or edited in-app; strictly separated from official Toyota disclosures.', 'sha256:operational-supply-crud-v1'],
+      ['DOC-USER-INPUT-BENCHMARK', 'USER-BENCHMARK', 'Manual Operational Industry Benchmarks', 'operational-crud', 'OPERATIONAL_CRUD', 'Dynamic operational input', 'User-managed comparative industry benchmarks', 'SYNTHETIC', 'Operational CRUD benchmark entries created or edited in-app; strictly separated from official OICA statistics.', 'sha256:operational-benchmark-crud-v1'],
     ];
     for (const d of docs) {
       await db.run(
-        'INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(document_code) DO NOTHING',
         ...d,
         now
       );
@@ -350,14 +495,14 @@ export async function seedDatabase(db: DbClient): Promise<void> {
 
     await db.run(
       `INSERT INTO import_batches (batch_id, source_document_id, source_type, file_name, storage_key, checksum, status, uploaded_by, started_at, completed_at, row_count, accepted_count, rejected_count, duplicate_count, sheets_json, notes_metadata)
-       VALUES ('BATCH-SEED-001', 'DOC-TS202609', 'TOYOTA_MONTHLY_RESULTS', 'TS202609.xlsx', 'seed/TS202609.xlsx', 'sha256:ts202609-seed', 'PUBLISHED', 'USR-ADMIN', ?, ?, 320, 318, 0, 2, '["GLOBAL","JAPAN","NA","EU","ASIA","CHINA"]', 'Baseline verified public supply actuals & OICA context initialization.')`,
+       VALUES ('BATCH-DEMO-TOYOTA', 'DOC-DEMO-TOYOTA', 'SYNTHETIC_DEMO', 'generated-demo-data', 'seed/demo-toyota', 'sha256:synthetic-toyota-demo-v1', 'PUBLISHED', 'USR-ADMIN', ?, ?, 880, 880, 0, 0, '[]', 'Formula-generated demonstration series; not official Toyota disclosures.')`,
       now,
       now
     );
-
     await db.run(
-      `INSERT INTO snapshot_reconciliations (reconciliation_id, batch_id, comparison_snapshot_code, natural_key, primary_value, comparison_value, variance, selected_snapshot, decision_note, created_at)
-       VALUES ('REC-001', 'BATCH-SEED-001', 'TS202606', 'SALES|GLOBAL|2026-06|MONTHLY', 887420, 886950, 470, 'TS202609', 'TS202609 reflects finalized June 2026 regional restatement (+470 units); selected as active official snapshot.', ?)`,
+      `INSERT INTO import_batches (batch_id, source_document_id, source_type, file_name, storage_key, checksum, status, uploaded_by, started_at, completed_at, row_count, accepted_count, rejected_count, duplicate_count, sheets_json, notes_metadata)
+       VALUES ('BATCH-DEMO-OICA', 'DOC-DEMO-OICA', 'SYNTHETIC_DEMO', 'generated-demo-data', 'seed/demo-oica', 'sha256:synthetic-oica-demo-v1', 'PUBLISHED', 'USR-ADMIN', ?, ?, 6, 6, 0, 0, '[]', 'Illustrative industry context; not OICA statistics.')`,
+      now,
       now
     );
 
@@ -375,7 +520,7 @@ export async function seedDatabase(db: DbClient): Promise<void> {
 
     let factCounter = 1;
     const factSql = `INSERT INTO public_supply_facts (fact_id, measure_group, scope_label, region_code, country_name, period_code, period_start, period_grain, period_type, value, yoy_rate, unit, region_mapping_version, source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic)
-      VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'ACTUAL', ?, ?, 'vehicles', ?, 'TS202609', ?, ?, 'BATCH-SEED-001', 'REAL_PUBLIC', 0)`;
+      VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'ACTUAL', ?, ?, 'vehicles', ?, 'DEMO-TOYOTA', ?, ?, 'BATCH-DEMO-TOYOTA', 'SYNTHETIC', 1)`;
 
     for (const [measure, regMap] of Object.entries(annualBases)) {
       for (const [regionCode, baseVal] of Object.entries(regMap)) {
@@ -437,15 +582,9 @@ export async function seedDatabase(db: DbClient): Promise<void> {
       }
     }
 
-    const supAggSql =
-      "INSERT INTO public_supplier_aggregates (aggregate_id, fiscal_year, category, supplier_count, scope_footnote, source_document_code, source_page, data_status) VALUES (?, ?, ?, ?, ?, 'SDB25', ?, 'REAL_PUBLIC')";
-    await db.run(supAggSql, 'SAGG-2023', 'FY2023', 'Tier-1 Direct Procurement Suppliers (Global)', 418, 'Covers major Tier-1 global production suppliers per Toyota Sustainability Data Book 2025.', 'p.84');
-    await db.run(supAggSql, 'SAGG-2024', 'FY2024', 'Tier-1 Direct Procurement Suppliers (Global)', 426, 'Covers major Tier-1 global production suppliers; individual supplier names not disclosed.', 'p.84');
-    await db.run(supAggSql, 'SAGG-2025', 'FY2025', 'Tier-1 Direct Procurement Suppliers (Global)', 432, 'Aggregate reporting boundary excludes indirect office vendors.', 'p.85');
-    await db.run(supAggSql, 'SAGG-2025-JP', 'FY2025', 'Japan Primary Production Suppliers', 218, 'Domestic Japanese Tier-1 assembly network.', 'p.85');
 
     const oicaSql =
-      "INSERT INTO industry_production_benchmarks (benchmark_id, country_or_region, vehicle_category, period_label, ytd_value, variation_pct, unit, source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic) VALUES (?, ?, ?, ?, ?, ?, 'vehicles', 'OICA26', 'TOTAL', ?, 'BATCH-SEED-001', 'INDUSTRY_CONTEXT', 0)";
+      "INSERT INTO industry_production_benchmarks (benchmark_id, country_or_region, vehicle_category, period_label, ytd_value, variation_pct, unit, source_document_code, source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic) VALUES (?, ?, ?, ?, ?, ?, 'vehicles', 'DEMO-OICA', 'DEMO_SEED', ?, 'BATCH-DEMO-OICA', 'SYNTHETIC', 1)";
     const oicaRows: [string, string, string, string, number, number, string][] = [
       ['OICA-01', 'World Total', 'All Vehicles', '2025 FY', 93948210, 1.8, 'R12'],
       ['OICA-02', 'Japan', 'All Vehicles', '2025 FY', 8524110, -2.1, 'R18'],
@@ -475,13 +614,13 @@ export async function seedDatabase(db: DbClient): Promise<void> {
     await db.run(partSql, 'PRT-005', 'PRT-LIDAR-SEN', 'Safety Sense 3.0 Radar/Camera Suite', 'ADAS');
     await db.run(partSql, 'PRT-006', 'PRT-BEV-PACK', '71.4kWh BEV Structural Battery Pack', 'Electrification');
 
-    const supPartSql = 'INSERT INTO supplier_parts_demo (supplier_id, part_id, lead_time_days, is_eligible) VALUES (?, ?, ?, 1)';
-    await db.run(supPartSql, 'SUP-001', 'PRT-003', 14);
-    await db.run(supPartSql, 'SUP-001', 'PRT-001', 18);
-    await db.run(supPartSql, 'SUP-002', 'PRT-002', 12);
-    await db.run(supPartSql, 'SUP-002', 'PRT-005', 10);
-    await db.run(supPartSql, 'SUP-002', 'PRT-006', 21);
-    await db.run(supPartSql, 'SUP-003', 'PRT-004', 15);
+    const supPartSql = 'INSERT INTO supplier_parts_demo (supplier_id, part_id, lead_time_days, unit_price, is_eligible) VALUES (?, ?, ?, ?, 1)';
+    await db.run(supPartSql, 'SUP-001', 'PRT-003', 14, 1420);
+    await db.run(supPartSql, 'SUP-001', 'PRT-001', 18, 1850);
+    await db.run(supPartSql, 'SUP-002', 'PRT-002', 12, 740);
+    await db.run(supPartSql, 'SUP-002', 'PRT-005', 10, 590);
+    await db.run(supPartSql, 'SUP-002', 'PRT-006', 21, 6200);
+    await db.run(supPartSql, 'SUP-003', 'PRT-004', 15, 680);
 
     const whSql = "INSERT INTO warehouses_demo (warehouse_id, warehouse_code, warehouse_name, warehouse_type, region_id, location_label, status, data_status, is_synthetic) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)";
     await db.run(whSql, 'WH-001', 'WH-JP-RAW', 'Nagoya Components Consolidation Hub', 'RAW_MATERIAL', 'REG_JP', 'Nagoya Port, Japan');
@@ -649,7 +788,7 @@ export async function seedDatabase(db: DbClient): Promise<void> {
     });
     await db.run(
       `INSERT INTO forecast_runs (forecast_run_id, run_number, metric_group, region_code, input_start, input_end, horizon, frequency, method, window_size, wape, bias, evaluation_note, source_data_version, status, generated_by, generated_at, reviewed_by, reviewed_at, review_comment, data_status, is_synthetic)
-       VALUES ('FC-001', 'FC-2026-001', 'SALES', 'GLOBAL', '2024-01', '2026-09', 6, 'MONTHLY', 'SEASONAL_NAIVE', NULL, ?, ?, ?, 'TS202609', 'APPROVED', 'USR-SALES', ?, 'USR-ADMIN', ?, 'Baseline seasonal benchmark approved for Q4 reference.', 'SYNTHETIC', 1)`,
+       VALUES ('FC-001', 'FC-2026-001', 'SALES', 'GLOBAL', '2024-01', '2026-09', 6, 'MONTHLY', 'SEASONAL_NAIVE', NULL, ?, ?, ?, 'DEMO-TOYOTA', 'APPROVED', 'USR-SALES', ?, 'USR-ADMIN', ?, 'Baseline seasonal benchmark approved for Q4 reference.', 'SYNTHETIC', 1)`,
       fcOutput.wape,
       fcOutput.bias,
       fcOutput.evaluationNote,
@@ -845,23 +984,82 @@ export async function seedDatabase(db: DbClient): Promise<void> {
 
     await db.run(
       `INSERT INTO audit_logs (audit_id, actor_id, actor_email, action, entity_type, entity_id, before_json, after_json, reason, request_id, correlation_id, occurred_at)
-       VALUES ('AUD-001', 'USR-ADMIN', 'admin@scmnexus.demo', 'SYSTEM_SEED_INITIALIZED', 'SYSTEM', 'SCM_NEXUS', NULL, '{"snapshot":"TS202609","roles":8,"users":9}', 'Initial verified database seed completed', 'REQ-SEED-001', 'CORR-SEED-001', ?)`,
+       VALUES ('AUD-001', 'USR-ADMIN', ?, 'SYSTEM_SEED_INITIALIZED', 'SYSTEM', 'SCM_NEXUS', NULL, '{"snapshot":"TS202609","roles":8,"users":9}', 'Initial demo database seed completed; formula-generated examples are synthetic', 'REQ-SEED-001', 'CORR-SEED-001', ?)`,
+      seedAdminEmail,
       now
     );
   });
 
   await ensureV2SeedExtensions(db);
+  if (production) await ensureProductionAdmin(db, initialAdmin);
 }
 
 async function ensureV2SeedExtensions(db: DbClient): Promise<void> {
   const now = '2026-10-01T08:00:00.000Z';
   await withTransaction(db, async () => {
+    await upsertPublicSupplierAggregates(db);
+
     await db.run(
       `INSERT INTO workflow_settings (setting_id, entity_type, required_role_code, prevent_self_approval, updated_by, updated_at)
        VALUES ('WFS-TRANSFER', 'STOCK_TRANSFER', 'WAREHOUSE_STAFF', 1, 'USR-ADMIN', ?)
        ON CONFLICT DO NOTHING`,
       now
     );
+
+    await db.run(
+      `INSERT INTO workflow_settings (setting_id, entity_type, required_role_code, prevent_self_approval, updated_by, updated_at)
+       VALUES ('WFS-DEALER-SWAP', 'DEALER_STOCK_SWAP', 'WAREHOUSE_STAFF', 1, 'USR-ADMIN', ?)
+       ON CONFLICT DO NOTHING`,
+      now
+    );
+
+    const extraRegions: [string, string, string][] = [
+      ['REG_LA', 'LATIN_AMERICA', 'Latin America'],
+      ['REG_OC', 'OCEANIA', 'Oceania'],
+      ['REG_ME', 'MIDDLE_EAST', 'Middle East'],
+      ['REG_AF', 'AFRICA', 'Africa'],
+      ['REG_OTH', 'OTHER', 'Other Regions'],
+    ];
+    for (const [regionId, regionCode, regionName] of extraRegions) {
+      await db.run(
+        `INSERT INTO regions (region_id, region_code, region_name, mapping_version, is_active)
+         VALUES (?, ?, ?, 'POST_2022_01', 1)
+         ON CONFLICT DO NOTHING`,
+        regionId,
+        regionCode,
+        regionName
+      );
+    }
+
+    await db.run(
+      `INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at)
+       VALUES ('DOC-USER-INPUT-SUPPLY', 'USER-INPUT', 'Manual Operational Supply & Sales Entries', 'operational-crud', 'OPERATIONAL_CRUD', 'Dynamic operational input', 'User-managed monthly and annual supply/sales/production/export figures', 'SYNTHETIC', 'Operational CRUD entries created or edited in-app; strictly separated from official Toyota disclosures.', 'sha256:operational-supply-crud-v1', ?)
+       ON CONFLICT(document_code) DO NOTHING`,
+      now
+    );
+    await db.run(
+      `INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at)
+       VALUES ('DOC-USER-INPUT-BENCHMARK', 'USER-BENCHMARK', 'Manual Operational Industry Benchmarks', 'operational-crud', 'OPERATIONAL_CRUD', 'Dynamic operational input', 'User-managed comparative industry benchmarks', 'SYNTHETIC', 'Operational CRUD benchmark entries created or edited in-app; strictly separated from official OICA statistics.', 'sha256:operational-benchmark-crud-v1', ?)
+       ON CONFLICT(document_code) DO NOTHING`,
+      now
+    );
+
+    const defaultPartPrices: [string, string, number][] = [
+      ['SUP-001', 'PRT-003', 1420],
+      ['SUP-001', 'PRT-001', 1850],
+      ['SUP-002', 'PRT-002', 740],
+      ['SUP-002', 'PRT-005', 590],
+      ['SUP-002', 'PRT-006', 6200],
+      ['SUP-003', 'PRT-004', 680],
+    ];
+    for (const [supId, partId, price] of defaultPartPrices) {
+      await db.run(
+        'UPDATE supplier_parts_demo SET unit_price = ? WHERE supplier_id = ? AND part_id = ? AND unit_price IS NULL',
+        price,
+        supId,
+        partId
+      );
+    }
 
     await db.run(
       `INSERT INTO warehouses_demo (warehouse_id, warehouse_code, warehouse_name, warehouse_type, region_id, location_label, status, data_status, is_synthetic)
@@ -974,12 +1172,12 @@ async function ensureV2SeedExtensions(db: DbClient): Promise<void> {
       const linSql = `INSERT INTO data_lineage (lineage_id, entity_type, entity_id, source_document_id, source_document_code, source_file, source_sheet_or_page, source_row_reference, source_column_reference, source_period, period_grain, period_type, unit, import_batch_id, region_mapping_version, data_status, is_synthetic, created_by, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USR-ADMIN', ?)
         ON CONFLICT DO NOTHING`;
-      await db.run(linSql, 'LIN-001', 'FORECAST_RUN', 'FC-001', 'DOC-TS202609', 'TS202609', 'TS202609.xlsx', 'SALES_MONTHLY', '2024-01..2026-09', 'GLOBAL', '2026-09', 'MONTHLY', 'ACTUAL', 'vehicles', 'BATCH-SEED-001', 'POST_2022_01', 'SYNTHETIC', 1, now);
-      await db.run(linSql, 'LIN-002', 'DEMAND_PLAN', 'DP-001', 'DOC-TS202609', 'TS202609', 'TS202609.xlsx', 'SALES_MONTHLY', 'FC-001 + DO-001', 'JAPAN', '2026-10', 'MONTHLY', 'ACTUAL', 'vehicles', 'BATCH-SEED-001', 'POST_2022_01', 'SYNTHETIC', 1, now);
-      await db.run(linSql, 'LIN-003', 'PRODUCTION_PLAN', 'PP-001', 'DOC-TS202609', 'TS202609', 'TS202609.xlsx', 'Derived from DP-001', 'FAC-001/CAP-001', 'JAPAN', '2026-10', 'MONTHLY', 'ACTUAL', 'vehicles', null, 'POST_2022_01', 'SYNTHETIC', 1, now);
+      await db.run(linSql, 'LIN-001', 'FORECAST_RUN', 'FC-001', 'DOC-DEMO-TOYOTA', 'DEMO-TOYOTA', 'generated-demo-data', 'DEMO_SEED', '2024-01..2026-09', 'GLOBAL', '2026-09', 'MONTHLY', 'ACTUAL', 'vehicles', 'BATCH-DEMO-TOYOTA', 'POST_2022_01', 'SYNTHETIC', 1, now);
+      await db.run(linSql, 'LIN-002', 'DEMAND_PLAN', 'DP-001', 'DOC-DEMO-TOYOTA', 'DEMO-TOYOTA', 'generated-demo-data', 'DEMO_SEED', 'FC-001 + DO-001', 'JAPAN', '2026-10', 'MONTHLY', 'ACTUAL', 'vehicles', 'BATCH-DEMO-TOYOTA', 'POST_2022_01', 'SYNTHETIC', 1, now);
+      await db.run(linSql, 'LIN-003', 'PRODUCTION_PLAN', 'PP-001', 'DOC-DEMO-TOYOTA', 'DEMO-TOYOTA', 'generated-demo-data', 'Derived from DP-001', 'FAC-001/CAP-001', 'JAPAN', '2026-10', 'MONTHLY', 'ACTUAL', 'vehicles', 'BATCH-DEMO-TOYOTA', 'POST_2022_01', 'SYNTHETIC', 1, now);
       await db.run(linSql, 'LIN-004', 'MRP_RUN', 'MRP-001', 'DOC-TOM16', 'TOM16', 'TOM16_Reference.pdf', 'BOM-001 + WH-001', 'MR-001..MR-005', 'JAPAN', '2026-10', 'MONTHLY', 'ACTUAL', 'units', null, 'POST_2022_01', 'SYNTHETIC', 1, now);
       await db.run(linSql, 'LIN-005', 'PARAMETER', 'PRM-001', 'DOC-TOM16', 'TOM16', 'TOM16_Reference.pdf', 'Section 4.2', 'Table 4.2', 'Road CO2e', '2026', 'ANNUAL', 'ACTUAL', 'kg/tkm', null, 'POST_2022_01', 'CASE_REFERENCE', 0, now);
-      await db.run(linSql, 'LIN-006', 'OICA_BENCHMARK', 'OICA-01', 'DOC-OICA26', 'OICA26', 'OICA_2025_2026.xlsx', 'TOTAL', 'R12', 'World Total', '2025 FY', 'ANNUAL', 'YTD', 'vehicles', 'BATCH-SEED-001', null, 'INDUSTRY_CONTEXT', 0, now);
+      await db.run(linSql, 'LIN-006', 'OICA_BENCHMARK', 'OICA-01', 'DOC-DEMO-OICA', 'DEMO-OICA', 'generated-demo-data', 'DEMO_SEED', 'R12', 'World Total', '2025 FY', 'ANNUAL', 'YTD', 'vehicles', 'BATCH-DEMO-OICA', null, 'SYNTHETIC', 1, now);
       await db.run(linSql, 'LIN-007', 'SUPPLIER_ASSESSMENT', 'ASM-001', 'DOC-SDB25', 'SDB25', 'SDB25.pdf', 'p.84-85', 'Rubric V1', 'Tier-1 Aggregate', 'FY2025', 'ANNUAL', 'ACTUAL', 'score', null, 'POST_2022_01', 'SYNTHETIC', 1, now);
     }
   });

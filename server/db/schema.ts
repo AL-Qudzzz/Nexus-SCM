@@ -1,11 +1,262 @@
 import type { DbClient } from './adapter.ts';
 import { runPostgresMigrations } from './pgPool.ts';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 4;
 
 async function hasColumn(db: DbClient, table: string, column: string): Promise<boolean> {
   const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
   return cols.some((c) => c.name === column);
+}
+
+async function migrateSqliteProvenanceV3(db: DbClient): Promise<void> {
+  await db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    await db.exec('BEGIN IMMEDIATE;');
+    await db.exec(`
+      CREATE TABLE public_supply_facts_v3 (
+        fact_id TEXT PRIMARY KEY,
+        measure_group TEXT NOT NULL CHECK (measure_group IN ('SALES', 'LEXUS_SALES', 'ELECTRIFIED_SALES', 'PRODUCTION', 'EXPORTS')),
+        scope_label TEXT NOT NULL,
+        region_code TEXT NOT NULL,
+        country_name TEXT NULL,
+        period_code TEXT NOT NULL,
+        period_start TEXT NOT NULL,
+        period_grain TEXT NOT NULL CHECK (period_grain IN ('ANNUAL', 'MONTHLY')),
+        period_type TEXT NOT NULL CHECK (period_type IN ('ACTUAL', 'YTD', 'COMPARISON_WINDOW')),
+        value REAL NULL,
+        yoy_rate REAL NULL,
+        unit TEXT NOT NULL DEFAULT 'vehicles',
+        region_mapping_version TEXT NOT NULL DEFAULT 'POST_2022_01',
+        source_document_code TEXT NOT NULL,
+        source_sheet TEXT NOT NULL,
+        source_row_ref TEXT NOT NULL,
+        import_batch_id TEXT REFERENCES import_batches(batch_id),
+        data_status TEXT NOT NULL DEFAULT 'REAL_PUBLIC' CHECK (data_status IN ('REAL_PUBLIC', 'SYNTHETIC')),
+        is_synthetic INTEGER NOT NULL DEFAULT 0 CHECK (is_synthetic IN (0, 1)),
+        CHECK ((data_status = 'REAL_PUBLIC' AND is_synthetic = 0) OR (data_status = 'SYNTHETIC' AND is_synthetic = 1)),
+        UNIQUE (measure_group, scope_label, region_code, period_code, period_grain, period_type, source_document_code)
+      );
+      INSERT INTO public_supply_facts_v3 (
+        fact_id, measure_group, scope_label, region_code, country_name, period_code, period_start,
+        period_grain, period_type, value, yoy_rate, unit, region_mapping_version, source_document_code,
+        source_sheet, source_row_ref, import_batch_id, data_status, is_synthetic
+      )
+      SELECT fact_id, measure_group, scope_label, region_code, country_name, period_code, period_start,
+        period_grain, period_type, value, yoy_rate, unit, region_mapping_version, source_document_code,
+        source_sheet, source_row_ref, import_batch_id,
+        CASE WHEN import_batch_id = 'BATCH-SEED-001' THEN 'SYNTHETIC' ELSE data_status END,
+        CASE WHEN import_batch_id = 'BATCH-SEED-001' THEN 1 ELSE is_synthetic END
+      FROM public_supply_facts;
+      DROP TABLE public_supply_facts;
+      ALTER TABLE public_supply_facts_v3 RENAME TO public_supply_facts;
+
+      CREATE TABLE industry_production_benchmarks_v3 (
+        benchmark_id TEXT PRIMARY KEY,
+        country_or_region TEXT NOT NULL,
+        vehicle_category TEXT NOT NULL,
+        period_label TEXT NOT NULL,
+        ytd_value REAL NULL,
+        variation_pct REAL NULL,
+        unit TEXT NOT NULL DEFAULT 'vehicles',
+        source_document_code TEXT NOT NULL,
+        source_sheet TEXT NOT NULL DEFAULT 'TOTAL',
+        source_row_ref TEXT NOT NULL,
+        import_batch_id TEXT REFERENCES import_batches(batch_id),
+        data_status TEXT NOT NULL DEFAULT 'INDUSTRY_CONTEXT' CHECK (data_status IN ('INDUSTRY_CONTEXT', 'SYNTHETIC')),
+        is_synthetic INTEGER NOT NULL DEFAULT 0 CHECK (is_synthetic IN (0, 1)),
+        CHECK ((data_status = 'INDUSTRY_CONTEXT' AND is_synthetic = 0) OR (data_status = 'SYNTHETIC' AND is_synthetic = 1)),
+        UNIQUE (country_or_region, vehicle_category, period_label, source_document_code)
+      );
+      INSERT INTO industry_production_benchmarks_v3 (
+        benchmark_id, country_or_region, vehicle_category, period_label, ytd_value,
+        variation_pct, unit, source_document_code, source_sheet, source_row_ref,
+        import_batch_id, data_status, is_synthetic
+      )
+      SELECT benchmark_id, country_or_region, vehicle_category, period_label, ytd_value,
+        variation_pct, unit, source_document_code, source_sheet, source_row_ref,
+        import_batch_id,
+        CASE WHEN import_batch_id = 'BATCH-SEED-001' THEN 'SYNTHETIC' ELSE data_status END,
+        CASE WHEN import_batch_id = 'BATCH-SEED-001' THEN 1 ELSE is_synthetic END
+      FROM industry_production_benchmarks;
+      DROP TABLE industry_production_benchmarks;
+      ALTER TABLE industry_production_benchmarks_v3 RENAME TO industry_production_benchmarks;
+      CREATE INDEX IF NOT EXISTS idx_public_facts_lookup ON public_supply_facts(measure_group, region_code, period_grain);
+    `);
+
+    const now = new Date().toISOString();
+    await db.run(
+      `INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNTHETIC', ?, ?, ?)
+       ON CONFLICT(document_code) DO NOTHING`,
+      'DOC-DEMO-TOYOTA', 'DEMO-TOYOTA', 'Synthetic Toyota Demo Series', 'generated-demo-data',
+      'SYNTHETIC_DEMO', 'Demo baseline', 'Illustrative demand and production series',
+      'Formula-generated demo values; not Toyota disclosures. Import a verified source workbook for official facts.',
+      'sha256:synthetic-toyota-demo-v1', now
+    );
+    await db.run(
+      `INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNTHETIC', ?, ?, ?)
+       ON CONFLICT(document_code) DO NOTHING`,
+      'DOC-DEMO-OICA', 'DEMO-OICA', 'Synthetic Industry Benchmark Demo', 'generated-demo-data',
+      'SYNTHETIC_DEMO', 'Demo baseline', 'Illustrative industry context',
+      'Illustrative benchmark values; not OICA statistics.',
+      'sha256:synthetic-oica-demo-v1', now
+    );
+
+    const oldToyotaCount = await db.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM public_supply_facts WHERE import_batch_id = 'BATCH-SEED-001'"
+    );
+    const oldOicaCount = await db.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM industry_production_benchmarks WHERE import_batch_id = 'BATCH-SEED-001'"
+    );
+    if (Number(oldToyotaCount?.count ?? 0) > 0) {
+      await db.run(
+        `INSERT INTO import_batches (batch_id, source_document_id, source_type, file_name, storage_key, checksum, status, uploaded_by, started_at, completed_at, row_count, accepted_count, rejected_count, duplicate_count, sheets_json, notes_metadata)
+         VALUES ('BATCH-DEMO-TOYOTA', 'DOC-DEMO-TOYOTA', 'SYNTHETIC_DEMO', 'generated-demo-data', 'seed/demo-toyota', 'sha256:synthetic-toyota-demo-v1', 'PUBLISHED', 'USR-ADMIN', ?, ?, ?, ?, 0, 0, '[]', 'Formula-generated demo baseline reclassified as SYNTHETIC.')
+         ON CONFLICT(batch_id) DO NOTHING`,
+        now, now, Number(oldToyotaCount?.count ?? 0), Number(oldToyotaCount?.count ?? 0)
+      );
+      await db.run(
+        `UPDATE public_supply_facts SET source_document_code = 'DEMO-TOYOTA', source_sheet = 'DEMO_SEED', import_batch_id = 'BATCH-DEMO-TOYOTA'
+         WHERE import_batch_id = 'BATCH-SEED-001'`
+      );
+    }
+    if (Number(oldOicaCount?.count ?? 0) > 0) {
+      await db.run(
+        `INSERT INTO import_batches (batch_id, source_document_id, source_type, file_name, storage_key, checksum, status, uploaded_by, started_at, completed_at, row_count, accepted_count, rejected_count, duplicate_count, sheets_json, notes_metadata)
+         VALUES ('BATCH-DEMO-OICA', 'DOC-DEMO-OICA', 'SYNTHETIC_DEMO', 'generated-demo-data', 'seed/demo-oica', 'sha256:synthetic-oica-demo-v1', 'PUBLISHED', 'USR-ADMIN', ?, ?, ?, ?, 0, 0, '[]', 'Illustrative industry context reclassified as SYNTHETIC.')
+         ON CONFLICT(batch_id) DO NOTHING`,
+        now, now, Number(oldOicaCount?.count ?? 0), Number(oldOicaCount?.count ?? 0)
+      );
+      await db.run(
+        `UPDATE industry_production_benchmarks SET source_document_code = 'DEMO-OICA', source_sheet = 'DEMO_SEED', import_batch_id = 'BATCH-DEMO-OICA'
+         WHERE import_batch_id = 'BATCH-SEED-001'`
+      );
+    }
+
+    await db.run(
+      `UPDATE data_lineage SET source_document_id = 'DOC-DEMO-OICA', source_document_code = 'DEMO-OICA', source_file = 'generated-demo-data', import_batch_id = 'BATCH-DEMO-OICA', data_status = 'SYNTHETIC', is_synthetic = 1
+       WHERE import_batch_id = 'BATCH-SEED-001' AND entity_type = 'OICA_BENCHMARK'`
+    );
+    await db.run(
+      `UPDATE data_lineage SET source_document_id = 'DOC-DEMO-TOYOTA', source_document_code = 'DEMO-TOYOTA', source_file = 'generated-demo-data', import_batch_id = 'BATCH-DEMO-TOYOTA', data_status = 'SYNTHETIC', is_synthetic = 1
+       WHERE import_batch_id = 'BATCH-SEED-001' AND entity_type <> 'OICA_BENCHMARK'`
+    );
+    await db.run("UPDATE forecast_runs SET source_data_version = 'DEMO-TOYOTA' WHERE source_data_version = 'TS202609' AND data_status = 'SYNTHETIC'");
+    await db.run("DELETE FROM snapshot_reconciliations WHERE batch_id = 'BATCH-SEED-001'");
+    await db.run(
+      `UPDATE import_batches SET status = 'CANCELLED', notes_metadata = 'Retired seed placeholder batch; generated values were reclassified as synthetic and are not source disclosures.'
+       WHERE batch_id = 'BATCH-SEED-001'`
+    );
+    await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (3)');
+    await db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      await db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  } finally {
+    await db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+async function migrateSqliteIntegrityV4(db: DbClient): Promise<void> {
+  await db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    await db.exec('BEGIN IMMEDIATE;');
+
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS document_sequences (
+        seq_key TEXT PRIMARY KEY,
+        last_value INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    if (!(await hasColumn(db, 'supplier_parts_demo', 'unit_price'))) {
+      await db.exec('ALTER TABLE supplier_parts_demo ADD COLUMN unit_price REAL NULL CHECK (unit_price IS NULL OR unit_price >= 0);');
+    }
+
+    await db.exec(`
+      CREATE TABLE purchase_orders_v4 (
+        po_id TEXT PRIMARY KEY,
+        po_number TEXT NOT NULL UNIQUE,
+        pr_id TEXT NULL REFERENCES purchase_requests(pr_id),
+        supplier_id TEXT NOT NULL REFERENCES suppliers_demo(supplier_id),
+        warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+        order_date TEXT NOT NULL,
+        expected_delivery_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'SENT', 'ACKNOWLEDGED', 'PARTIALLY_CONFIRMED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CLOSED', 'CANCELLED')),
+        created_by TEXT NOT NULL REFERENCES users(user_id),
+        created_at TEXT NOT NULL,
+        approved_by TEXT NULL REFERENCES users(user_id),
+        approved_at TEXT NULL,
+        sent_at TEXT NULL,
+        data_status TEXT NOT NULL DEFAULT 'SYNTHETIC',
+        is_synthetic INTEGER NOT NULL DEFAULT 1
+      );
+      INSERT INTO purchase_orders_v4 SELECT po_id, po_number, pr_id, supplier_id, warehouse_id, order_date, expected_delivery_date, status, created_by, created_at, approved_by, approved_at, sent_at, data_status, is_synthetic FROM purchase_orders;
+      DROP TABLE purchase_orders;
+      ALTER TABLE purchase_orders_v4 RENAME TO purchase_orders;
+
+      CREATE TABLE inventory_movements_v4 (
+        movement_id TEXT PRIMARY KEY,
+        movement_number TEXT NOT NULL UNIQUE,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
+        item_type TEXT NOT NULL CHECK (item_type IN ('PART', 'FINISHED_GOOD')),
+        item_id TEXT NOT NULL,
+        movement_type TEXT NOT NULL CHECK (movement_type IN ('OPENING', 'GRN_SUPPLIER', 'GRN_PRODUCTION', 'GI_PRODUCTION', 'GI_DISPATCH', 'TRANSFER_DISPATCH', 'TRANSFER_RECEIPT', 'TRANSFER_SHRINKAGE', 'ADJUSTMENT', 'REVERSAL', 'DEALER_RECEIPT')),
+        qty_delta REAL NOT NULL,
+        balance_after REAL NOT NULL,
+        source_entity_type TEXT NOT NULL,
+        source_entity_id TEXT NOT NULL,
+        source_document_number TEXT NOT NULL,
+        reversal_of_movement_id TEXT NULL REFERENCES inventory_movements(movement_id),
+        reason TEXT NOT NULL DEFAULT '',
+        actor_id TEXT NOT NULL REFERENCES users(user_id),
+        occurred_at TEXT NOT NULL,
+        idempotency_key TEXT NULL UNIQUE
+      );
+      INSERT INTO inventory_movements_v4 SELECT movement_id, movement_number, warehouse_id, item_type, item_id, movement_type, qty_delta, balance_after, source_entity_type, source_entity_id, source_document_number, reversal_of_movement_id, reason, actor_id, occurred_at, idempotency_key FROM inventory_movements;
+      DROP TABLE inventory_movements;
+      ALTER TABLE inventory_movements_v4 RENAME TO inventory_movements;
+      CREATE INDEX IF NOT EXISTS idx_movements_item ON inventory_movements(warehouse_id, item_type, item_id, occurred_at);
+    `);
+
+    const now = new Date().toISOString();
+    await db.run(
+      `INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNTHETIC', ?, ?, ?)
+       ON CONFLICT(document_code) DO NOTHING`,
+      'DOC-USER-INPUT-SUPPLY', 'USER-INPUT', 'Manual Operational Supply & Sales Entries', 'operational-crud',
+      'OPERATIONAL_CRUD', 'Dynamic operational input', 'User-managed monthly and annual supply/sales/production/export figures',
+      'Operational CRUD entries created or edited in-app; strictly separated from official Toyota disclosures.',
+      'sha256:operational-supply-crud-v1', now
+    );
+    await db.run(
+      `INSERT INTO source_documents (source_document_id, document_code, title, file_name, source_type, publication_period, business_scope, data_status, notes, checksum, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNTHETIC', ?, ?, ?)
+       ON CONFLICT(document_code) DO NOTHING`,
+      'DOC-USER-INPUT-BENCHMARK', 'USER-BENCHMARK', 'Manual Operational Industry Benchmarks', 'operational-crud',
+      'OPERATIONAL_CRUD', 'Dynamic operational input', 'User-managed comparative industry benchmarks',
+      'Operational CRUD benchmark entries created or edited in-app; strictly separated from official OICA statistics.',
+      'sha256:operational-benchmark-crud-v1', now
+    );
+
+    await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (4)');
+    await db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      await db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  } finally {
+    await db.exec('PRAGMA foreign_keys = ON;');
+  }
 }
 
 export async function applyMigrations(db: DbClient): Promise<void> {
@@ -21,12 +272,25 @@ export async function applyMigrations(db: DbClient): Promise<void> {
     );
   `);
 
+  const appliedV4 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 4');
+  const appliedV3 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 3');
   const appliedV2 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 2');
-  if (appliedV2) {
+  const appliedV1 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 1');
+
+  if (appliedV3 && appliedV4) return;
+
+  if (appliedV2 && !appliedV3) {
+    await migrateSqliteProvenanceV3(db);
+    if (!appliedV4) {
+      await migrateSqliteIntegrityV4(db);
+    }
     return;
   }
 
-  const appliedV1 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 1');
+  if (appliedV3 && !appliedV4) {
+    await migrateSqliteIntegrityV4(db);
+    return;
+  }
 
   if (appliedV1) {
     await db.exec('PRAGMA foreign_keys = OFF;');
@@ -209,6 +473,8 @@ export async function applyMigrations(db: DbClient): Promise<void> {
     } finally {
       await db.exec('PRAGMA foreign_keys = ON;');
     }
+    await migrateSqliteProvenanceV3(db);
+    await migrateSqliteIntegrityV4(db);
     return;
   }
 
@@ -473,6 +739,7 @@ export async function applyMigrations(db: DbClient): Promise<void> {
       supplier_id TEXT NOT NULL REFERENCES suppliers_demo(supplier_id),
       part_id TEXT NOT NULL REFERENCES parts_demo(part_id),
       lead_time_days INTEGER NOT NULL DEFAULT 14 CHECK (lead_time_days >= 0),
+      unit_price REAL NULL CHECK (unit_price IS NULL OR unit_price >= 0),
       is_eligible INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (supplier_id, part_id)
     );
@@ -528,8 +795,9 @@ export async function applyMigrations(db: DbClient): Promise<void> {
       source_sheet TEXT NOT NULL,
       source_row_ref TEXT NOT NULL,
       import_batch_id TEXT REFERENCES import_batches(batch_id),
-      data_status TEXT NOT NULL DEFAULT 'REAL_PUBLIC' CHECK (data_status = 'REAL_PUBLIC'),
-      is_synthetic INTEGER NOT NULL DEFAULT 0 CHECK (is_synthetic = 0),
+      data_status TEXT NOT NULL DEFAULT 'REAL_PUBLIC' CHECK (data_status IN ('REAL_PUBLIC', 'SYNTHETIC')),
+      is_synthetic INTEGER NOT NULL DEFAULT 0 CHECK (is_synthetic IN (0, 1)),
+      CHECK ((data_status = 'REAL_PUBLIC' AND is_synthetic = 0) OR (data_status = 'SYNTHETIC' AND is_synthetic = 1)),
       UNIQUE (measure_group, scope_label, region_code, period_code, period_grain, period_type, source_document_code)
     );
 
@@ -560,8 +828,9 @@ export async function applyMigrations(db: DbClient): Promise<void> {
       source_sheet TEXT NOT NULL DEFAULT 'TOTAL',
       source_row_ref TEXT NOT NULL,
       import_batch_id TEXT REFERENCES import_batches(batch_id),
-      data_status TEXT NOT NULL DEFAULT 'INDUSTRY_CONTEXT' CHECK (data_status = 'INDUSTRY_CONTEXT'),
-      is_synthetic INTEGER NOT NULL DEFAULT 0 CHECK (is_synthetic = 0),
+      data_status TEXT NOT NULL DEFAULT 'INDUSTRY_CONTEXT' CHECK (data_status IN ('INDUSTRY_CONTEXT', 'SYNTHETIC')),
+      is_synthetic INTEGER NOT NULL DEFAULT 0 CHECK (is_synthetic IN (0, 1)),
+      CHECK ((data_status = 'INDUSTRY_CONTEXT' AND is_synthetic = 0) OR (data_status = 'SYNTHETIC' AND is_synthetic = 1)),
       UNIQUE (country_or_region, vehicle_category, period_label, source_document_code)
     );
 
@@ -745,7 +1014,7 @@ export async function applyMigrations(db: DbClient): Promise<void> {
       warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
       order_date TEXT NOT NULL,
       expected_delivery_date TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT', 'ACKNOWLEDGED', 'PARTIALLY_CONFIRMED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CLOSED', 'CANCELLED')),
+      status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'SENT', 'ACKNOWLEDGED', 'PARTIALLY_CONFIRMED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CLOSED', 'CANCELLED')),
       created_by TEXT NOT NULL REFERENCES users(user_id),
       created_at TEXT NOT NULL,
       approved_by TEXT NULL REFERENCES users(user_id),
@@ -960,7 +1229,7 @@ export async function applyMigrations(db: DbClient): Promise<void> {
       warehouse_id TEXT NOT NULL REFERENCES warehouses_demo(warehouse_id),
       item_type TEXT NOT NULL CHECK (item_type IN ('PART', 'FINISHED_GOOD')),
       item_id TEXT NOT NULL,
-      movement_type TEXT NOT NULL CHECK (movement_type IN ('OPENING', 'GRN_SUPPLIER', 'GRN_PRODUCTION', 'GI_PRODUCTION', 'GI_DISPATCH', 'TRANSFER_DISPATCH', 'TRANSFER_RECEIPT', 'ADJUSTMENT', 'REVERSAL', 'DEALER_RECEIPT')),
+      movement_type TEXT NOT NULL CHECK (movement_type IN ('OPENING', 'GRN_SUPPLIER', 'GRN_PRODUCTION', 'GI_PRODUCTION', 'GI_DISPATCH', 'TRANSFER_DISPATCH', 'TRANSFER_RECEIPT', 'TRANSFER_SHRINKAGE', 'ADJUSTMENT', 'REVERSAL', 'DEALER_RECEIPT')),
       qty_delta REAL NOT NULL,
       balance_after REAL NOT NULL,
       source_entity_type TEXT NOT NULL,
@@ -1332,6 +1601,12 @@ export async function applyMigrations(db: DbClient): Promise<void> {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS document_sequences (
+      seq_key TEXT PRIMARY KEY,
+      last_value INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
     -- Indexes for key lookups
     CREATE INDEX IF NOT EXISTS idx_public_facts_lookup ON public_supply_facts(measure_group, region_code, period_grain);
     CREATE INDEX IF NOT EXISTS idx_movements_item ON inventory_movements(warehouse_id, item_type, item_id, occurred_at);
@@ -1341,6 +1616,7 @@ export async function applyMigrations(db: DbClient): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entity_type, entity_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_dealer_swaps_status ON dealer_stock_swaps(status, created_at);
 
-    INSERT INTO schema_migrations (version) VALUES (${SCHEMA_VERSION});
+    INSERT OR IGNORE INTO schema_migrations (version) VALUES (3);
+    INSERT OR IGNORE INTO schema_migrations (version) VALUES (${SCHEMA_VERSION});
   `);
 }
