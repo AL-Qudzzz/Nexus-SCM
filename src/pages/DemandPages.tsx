@@ -596,6 +596,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
     horizon: 6,
     method: 'SEASONAL_NAIVE',
     windowSize: 3,
+    alpha: 0.3,
     sourceMode: 'AUTO',
   });
   const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
@@ -659,11 +660,23 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
     }
   };
 
+  const methodComparison = useMemo(() => {
+    const latestByMethod = new Map<string, any>();
+    for (const r of runs) {
+      if (!latestByMethod.has(r.method)) {
+        latestByMethod.set(r.method, r);
+      }
+    }
+    return ['SEASONAL_NAIVE', 'MOVING_AVERAGE', 'EXPONENTIAL_SMOOTHING']
+      .map((m) => latestByMethod.get(m))
+      .filter(Boolean);
+  }, [runs]);
+
   return (
     <div className="space-y-5">
       <PageHeader
         title="Forecast Permintaan"
-        help="Proyeksi bulanan berbasis riwayat aktual menggunakan Naif Musiman (lag 12 bulan) atau Rata-rata Bergerak. Akurasi dievaluasi dengan WAPE dan Bias pada periode backtest."
+        help="Proyeksi bulanan berbasis riwayat aktual menggunakan Naif Musiman (lag 12), Rata-rata Bergerak, atau Pemulusan Eksponensial (SES). Akurasi dievaluasi dengan WAPE dan Bias pada periode backtest."
       />
       {msg && <AlertBanner tone={msg.tone} message={msg.text} onDismiss={() => setMsg(null)} />}
 
@@ -719,6 +732,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
               >
                 <option value="SEASONAL_NAIVE">Naif Musiman (lag 12)</option>
                 <option value="MOVING_AVERAGE">Rata-rata Bergerak</option>
+                <option value="EXPONENTIAL_SMOOTHING">Pemulusan Eksponensial (SES)</option>
               </select>
             </div>
             {form.method === 'MOVING_AVERAGE' && (
@@ -731,6 +745,26 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                   value={form.windowSize}
                   onChange={(e) => setForm({ ...form, windowSize: Number(e.target.value) })}
                   className="w-16 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg font-mono"
+                />
+              </div>
+            )}
+            {form.method === 'EXPONENTIAL_SMOOTHING' && (
+              <div>
+                <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#475569] mb-1">
+                  Alpha (α)
+                  <InfoTooltip
+                    title="Pemulusan Eksponensial (SES)"
+                    content="Rumus F(t+1) = α·A(t) + (1 − α)·F(t). Nilai α mendekati 1 lebih responsif terhadap perubahan terbaru; mendekati 0 lebih halus."
+                  />
+                </label>
+                <input
+                  type="number"
+                  min={0.05}
+                  max={0.95}
+                  step={0.05}
+                  value={form.alpha}
+                  onChange={(e) => setForm({ ...form, alpha: Number(e.target.value) })}
+                  className="w-20 px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded-lg font-mono"
                 />
               </div>
             )}
@@ -749,6 +783,46 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
               <Play className="w-3.5 h-3.5" /> {running ? 'Memproses...' : 'Jalankan'}
             </Button>
           </form>
+        </Card>
+      )}
+
+      {methodComparison.length > 0 && (
+        <Card
+          title="Perbandingan Akurasi Metode"
+          help="Membandingkan eksekusi terbaru dari setiap metode forecast berdasarkan WAPE (makin rendah makin akurat) dan Bias."
+        >
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {methodComparison.map((r: any) => (
+              <button
+                key={r.forecast_run_id}
+                type="button"
+                onClick={() => apiFetch(`/demand/forecasts/${r.forecast_run_id}`).then(setSelected)}
+                className={`text-left p-3 rounded-lg border transition cursor-pointer ${
+                  selected?.forecast_run_id === r.forecast_run_id
+                    ? 'border-[#1E4D8C] bg-[#EDF2FA]'
+                    : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#94A3B8]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#0F172A]">{formatDomainToken(r.method)}</span>
+                  <span className="font-mono text-[11px] text-[#64748B]">{r.run_number}</span>
+                </div>
+                <div className="mt-2 flex items-center gap-4 font-mono tabular-nums">
+                  <span>
+                    <span className="text-[#64748B]">WAPE:</span>{' '}
+                    <strong className="text-[#0F172A]">{r.wape !== null ? `${r.wape}%` : '—'}</strong>
+                  </span>
+                  <span>
+                    <span className="text-[#64748B]">Bias:</span>{' '}
+                    <strong className="text-[#0F172A]">{r.bias !== null ? `${r.bias}%` : '—'}</strong>
+                  </span>
+                  {r.alpha != null && (
+                    <span className="text-[#475569]">α={r.alpha}</span>
+                  )}
+                </div>
+              </button>
+            ))}
+          </div>
         </Card>
       )}
 
@@ -807,6 +881,12 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
           {selected ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-4 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-3 py-2">
+                {selected.alpha != null && (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="text-[#64748B]">Alpha (α):</span>
+                    <strong className="font-mono tabular-nums text-[#0F172A]">{selected.alpha}</strong>
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1">
                   <span className="text-[#64748B]">WAPE:</span>
                   <strong className="font-mono tabular-nums text-[#0F172A]">

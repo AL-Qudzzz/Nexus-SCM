@@ -79,15 +79,18 @@ export function calculateForecastAccuracy(
   };
 }
 
+export type ForecastMethod = 'SEASONAL_NAIVE' | 'MOVING_AVERAGE' | 'EXPONENTIAL_SMOOTHING';
+
 /**
- * Executes reproducible baseline forecast (Seasonal Naive or Moving Average).
+ * Executes reproducible baseline forecast (Seasonal Naive, Moving Average, or Single Exponential Smoothing).
  * Strictly enforces monthly grain only (never mixes 2017-2023 annual grain into monthly series).
  */
 export function runBaselineForecast(params: {
   observations: HistoricalObservation[];
-  method: 'SEASONAL_NAIVE' | 'MOVING_AVERAGE';
+  method: ForecastMethod;
   horizon: number;
   windowSize?: number;
+  alpha?: number;
 }): ForecastOutput {
   if (!Number.isInteger(params.horizon) || params.horizon <= 0 || params.horizon > 24) {
     throw new Error('Forecast horizon must be an integer between 1 and 24 months.');
@@ -124,6 +127,37 @@ export function runBaselineForecast(params: {
       values.push({ periodCode: targetPeriod, forecastQty: Math.round(refVal), actualQty: null });
     }
     return { values, wape: accuracy.wape, bias: accuracy.bias, evaluationNote: accuracy.note };
+  }
+
+  if (params.method === 'EXPONENTIAL_SMOOTHING') {
+    const alpha = params.alpha ?? 0.3;
+    if (!Number.isFinite(alpha) || alpha < 0.05 || alpha > 0.95) {
+      throw new Error('Exponential smoothing alpha must be a finite number between 0.05 and 0.95.');
+    }
+    if (monthly.length < 3) {
+      throw new Error('Exponential Smoothing requires at least 3 monthly observations.');
+    }
+    let level = monthly[0].value as number;
+    const backtestPairs: { actual: number | null; forecast: number }[] = [];
+    for (let i = 1; i < monthly.length; i++) {
+      const actual = monthly[i].value as number;
+      backtestPairs.push({ actual, forecast: level });
+      level = alpha * actual + (1 - alpha) * level;
+    }
+    const accuracy = calculateForecastAccuracy(backtestPairs);
+    const smoothedQty = Math.round(level);
+    const lastPeriod = monthly[monthly.length - 1].periodCode;
+    const values = Array.from({ length: params.horizon }, (_, idx) => ({
+      periodCode: addMonths(lastPeriod, idx + 1),
+      forecastQty: smoothedQty,
+      actualQty: null,
+    }));
+    return {
+      values,
+      wape: accuracy.wape,
+      bias: accuracy.bias,
+      evaluationNote: `SES (alpha=${alpha}): ${accuracy.note}`,
+    };
   }
 
   // MOVING_AVERAGE
@@ -335,4 +369,104 @@ export function calculateTransportCo2e(params: {
   }
   const co2eKg = Number((params.distanceKm * params.loadTons * params.emissionFactorKgPerTkm).toFixed(2));
   return { co2eKg, label: `${co2eKg} kg CO2e (SIMULATED)` };
+}
+
+/**
+ * Computes Purchase Order financial valuation from line quantities and supplier catalog unit prices.
+ * Returns null for unpriced lines and null total when zero lines have pricing (never fabricates $0).
+ */
+export function calculatePoValuation(params: {
+  lines: { orderedQty: number; unitPrice: number | null }[];
+}): {
+  lineValues: (number | null)[];
+  estimatedTotalValue: number | null;
+  pricedLineCount: number;
+  totalLineCount: number;
+  isComplete: boolean;
+} {
+  let runningTotal = 0;
+  let pricedLineCount = 0;
+  const lineValues = params.lines.map((line) => {
+    if (
+      line.unitPrice === null ||
+      !Number.isFinite(line.unitPrice) ||
+      line.unitPrice < 0 ||
+      !Number.isFinite(line.orderedQty) ||
+      line.orderedQty < 0
+    ) {
+      return null;
+    }
+    const lineVal = Number((line.orderedQty * line.unitPrice).toFixed(2));
+    runningTotal += lineVal;
+    pricedLineCount += 1;
+    return lineVal;
+  });
+
+  const totalLineCount = params.lines.length;
+  return {
+    lineValues,
+    estimatedTotalValue: pricedLineCount > 0 ? Number(runningTotal.toFixed(2)) : null,
+    pricedLineCount,
+    totalLineCount,
+    isComplete: totalLineCount > 0 && pricedLineCount === totalLineCount,
+  };
+}
+
+/**
+ * Computes MRP Lead-Time Backward Scheduling (Recommended Order Release Date)
+ * and Wilson Economic Order Quantity (EOQ = ceil(sqrt((2 * D * S) / H))).
+ */
+export function calculateMrpOrderGuidance(params: {
+  needByDate: string;
+  leadTimeDays: number | null;
+  netRequirement: number;
+  unitPrice: number | null;
+  orderingCost?: number;
+  holdingCostRate?: number;
+  annualDemandMultiplier?: number;
+}): {
+  recommendedOrderReleaseDate: string | null;
+  eoqSuggestedQty: number | null;
+} {
+  let recommendedOrderReleaseDate: string | null = null;
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(params.needByDate);
+  if (
+    dateMatch &&
+    params.leadTimeDays !== null &&
+    Number.isFinite(params.leadTimeDays) &&
+    params.leadTimeDays >= 0
+  ) {
+    const dt = new Date(
+      Date.UTC(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3]) - Math.round(params.leadTimeDays))
+    );
+    const y = dt.getUTCFullYear();
+    const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(dt.getUTCDate()).padStart(2, '0');
+    recommendedOrderReleaseDate = `${y}-${m}-${d}`;
+  }
+
+  let eoqSuggestedQty: number | null = null;
+  const orderingCost = params.orderingCost ?? 250;
+  const holdingCostRate = params.holdingCostRate ?? 0.2;
+  const annualDemandMultiplier = params.annualDemandMultiplier ?? 12;
+
+  if (
+    Number.isFinite(params.netRequirement) &&
+    params.netRequirement > 0 &&
+    params.unitPrice !== null &&
+    Number.isFinite(params.unitPrice) &&
+    params.unitPrice > 0 &&
+    orderingCost > 0 &&
+    holdingCostRate > 0 &&
+    annualDemandMultiplier > 0
+  ) {
+    const annualDemand = params.netRequirement * annualDemandMultiplier;
+    const holdingCostPerUnit = params.unitPrice * holdingCostRate;
+    eoqSuggestedQty = Math.ceil(Math.sqrt((2 * annualDemand * orderingCost) / holdingCostPerUnit));
+  }
+
+  return {
+    recommendedOrderReleaseDate,
+    eoqSuggestedQty,
+  };
 }

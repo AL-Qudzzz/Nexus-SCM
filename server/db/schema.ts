@@ -1,7 +1,7 @@
 import type { DbClient } from './adapter.ts';
 import { runPostgresMigrations } from './pgPool.ts';
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 async function hasColumn(db: DbClient, table: string, column: string): Promise<boolean> {
   const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
@@ -259,6 +259,70 @@ async function migrateSqliteIntegrityV4(db: DbClient): Promise<void> {
   }
 }
 
+async function migrateSqliteAcademicV5(db: DbClient): Promise<void> {
+  await db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    await db.exec('BEGIN IMMEDIATE;');
+
+    const hasAlpha = await hasColumn(db, 'forecast_runs', 'alpha');
+    const alphaSelect = hasAlpha ? 'alpha' : 'NULL AS alpha';
+
+    await db.exec(`
+      CREATE TABLE forecast_runs_v5 (
+        forecast_run_id TEXT PRIMARY KEY,
+        run_number TEXT NOT NULL UNIQUE,
+        metric_group TEXT NOT NULL,
+        region_code TEXT NOT NULL,
+        input_start TEXT NOT NULL,
+        input_end TEXT NOT NULL,
+        horizon INTEGER NOT NULL CHECK (horizon > 0),
+        frequency TEXT NOT NULL CHECK (frequency = 'MONTHLY'),
+        method TEXT NOT NULL CHECK (method IN ('SEASONAL_NAIVE', 'MOVING_AVERAGE', 'EXPONENTIAL_SMOOTHING')),
+        window_size INTEGER NULL,
+        alpha REAL NULL CHECK (alpha IS NULL OR (alpha >= 0.05 AND alpha <= 0.95)),
+        wape REAL NULL,
+        bias REAL NULL,
+        evaluation_note TEXT NOT NULL DEFAULT '',
+        source_data_version TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'GENERATED' CHECK (status IN ('DRAFT', 'GENERATED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUPERSEDED')),
+        generated_by TEXT NOT NULL REFERENCES users(user_id),
+        generated_at TEXT NOT NULL,
+        reviewed_by TEXT NULL REFERENCES users(user_id),
+        reviewed_at TEXT NULL,
+        review_comment TEXT NULL,
+        data_status TEXT NOT NULL DEFAULT 'SYNTHETIC',
+        is_synthetic INTEGER NOT NULL DEFAULT 1
+      );
+      INSERT INTO forecast_runs_v5 (
+        forecast_run_id, run_number, metric_group, region_code, input_start, input_end,
+        horizon, frequency, method, window_size, alpha, wape, bias, evaluation_note,
+        source_data_version, status, generated_by, generated_at, reviewed_by, reviewed_at,
+        review_comment, data_status, is_synthetic
+      )
+      SELECT
+        forecast_run_id, run_number, metric_group, region_code, input_start, input_end,
+        horizon, frequency, method, window_size, ${alphaSelect}, wape, bias, evaluation_note,
+        source_data_version, status, generated_by, generated_at, reviewed_by, reviewed_at,
+        review_comment, data_status, is_synthetic
+      FROM forecast_runs;
+      DROP TABLE forecast_runs;
+      ALTER TABLE forecast_runs_v5 RENAME TO forecast_runs;
+    `);
+
+    await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (5)');
+    await db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      await db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  } finally {
+    await db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
 export async function applyMigrations(db: DbClient): Promise<void> {
   if (db.engine === 'postgresql') {
     await runPostgresMigrations();
@@ -272,23 +336,35 @@ export async function applyMigrations(db: DbClient): Promise<void> {
     );
   `);
 
+  const appliedV5 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 5');
   const appliedV4 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 4');
   const appliedV3 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 3');
   const appliedV2 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 2');
   const appliedV1 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 1');
 
-  if (appliedV3 && appliedV4) return;
+  if (appliedV3 && appliedV4 && appliedV5) return;
 
   if (appliedV2 && !appliedV3) {
     await migrateSqliteProvenanceV3(db);
     if (!appliedV4) {
       await migrateSqliteIntegrityV4(db);
     }
+    if (!appliedV5) {
+      await migrateSqliteAcademicV5(db);
+    }
     return;
   }
 
   if (appliedV3 && !appliedV4) {
     await migrateSqliteIntegrityV4(db);
+    if (!appliedV5) {
+      await migrateSqliteAcademicV5(db);
+    }
+    return;
+  }
+
+  if (appliedV4 && !appliedV5) {
+    await migrateSqliteAcademicV5(db);
     return;
   }
 
@@ -475,6 +551,7 @@ export async function applyMigrations(db: DbClient): Promise<void> {
     }
     await migrateSqliteProvenanceV3(db);
     await migrateSqliteIntegrityV4(db);
+    await migrateSqliteAcademicV5(db);
     return;
   }
 
@@ -846,8 +923,9 @@ export async function applyMigrations(db: DbClient): Promise<void> {
       input_end TEXT NOT NULL,
       horizon INTEGER NOT NULL CHECK (horizon > 0),
       frequency TEXT NOT NULL CHECK (frequency = 'MONTHLY'),
-      method TEXT NOT NULL CHECK (method IN ('SEASONAL_NAIVE', 'MOVING_AVERAGE')),
+      method TEXT NOT NULL CHECK (method IN ('SEASONAL_NAIVE', 'MOVING_AVERAGE', 'EXPONENTIAL_SMOOTHING')),
       window_size INTEGER NULL,
+      alpha REAL NULL CHECK (alpha IS NULL OR (alpha >= 0.05 AND alpha <= 0.95)),
       wape REAL NULL,
       bias REAL NULL,
       evaluation_note TEXT NOT NULL DEFAULT '',
@@ -1617,6 +1695,7 @@ export async function applyMigrations(db: DbClient): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_dealer_swaps_status ON dealer_stock_swaps(status, created_at);
 
     INSERT OR IGNORE INTO schema_migrations (version) VALUES (3);
+    INSERT OR IGNORE INTO schema_migrations (version) VALUES (4);
     INSERT OR IGNORE INTO schema_migrations (version) VALUES (${SCHEMA_VERSION});
   `);
 }

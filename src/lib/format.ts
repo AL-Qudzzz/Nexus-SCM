@@ -94,6 +94,7 @@ const TOKEN_LABELS: Record<string, string> = {
   ANNUAL: 'Tahunan',
   SEASONAL_NAIVE: 'Naif Musiman',
   MOVING_AVERAGE: 'Rata-rata Bergerak',
+  EXPONENTIAL_SMOOTHING: 'Pemulusan Eksponensial',
 
   // Entities & Master Data
   AUTH: 'Autentikasi',
@@ -401,6 +402,11 @@ export function formatProvenanceDescription(status: string | null | undefined): 
 export function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
   return Number(value).toLocaleString('id-ID');
+}
+
+export function formatCurrencyUsd(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  return `USD ${Number(value).toLocaleString('id-ID', { maximumFractionDigits: 2 })}`;
 }
 
 export function titleCaseWords(input: string): string {

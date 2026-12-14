@@ -554,8 +554,9 @@ export async function runForecastJob(
     metricGroup: string;
     regionCode: string;
     horizon: number;
-    method: 'SEASONAL_NAIVE' | 'MOVING_AVERAGE';
+    method: 'SEASONAL_NAIVE' | 'MOVING_AVERAGE' | 'EXPONENTIAL_SMOOTHING';
     windowSize?: number;
+    alpha?: number;
     sourceMode?: 'AUTO' | 'OFFICIAL' | 'OPERATIONAL' | 'COMBINED';
     actor: AuthUser;
     requestId: string;
@@ -605,6 +606,7 @@ export async function runForecastJob(
     throw new AppError(400, 'NO_SERIES_DATA', `No monthly actual or operational observations found for ${params.metricGroup} / ${params.regionCode}.`);
   }
 
+  const effectiveAlpha = params.method === 'EXPONENTIAL_SMOOTHING' ? (params.alpha ?? 0.3) : null;
   let previewOutput;
   try {
     previewOutput = runBaselineForecast({
@@ -612,6 +614,7 @@ export async function runForecastJob(
       method: params.method,
       horizon: params.horizon,
       windowSize: params.windowSize,
+      alpha: effectiveAlpha ?? undefined,
     });
   } catch (err) {
     throw new AppError(400, 'FORECAST_VALIDATION_ERROR', err instanceof Error ? err.message : 'Invalid forecast configuration.');
@@ -621,7 +624,7 @@ export async function runForecastJob(
     jobType: 'BASELINE_FORECAST',
     actorId: params.actor.userId,
     requestRef: `${params.metricGroup}:${params.regionCode}:${params.method}`,
-    payload: { metricGroup: params.metricGroup, regionCode: params.regionCode, horizon: params.horizon, method: params.method },
+    payload: { metricGroup: params.metricGroup, regionCode: params.regionCode, horizon: params.horizon, method: params.method, alpha: effectiveAlpha },
     runSync: params.runSync ?? true,
     handler: async ({ updateProgress }) => {
       await updateProgress(40, 'Generating baseline forecast horizon');
@@ -633,8 +636,8 @@ export async function runForecastJob(
         const inputEnd = observations[observations.length - 1].periodCode;
 
         await db.run(
-          `INSERT INTO forecast_runs (forecast_run_id, run_number, metric_group, region_code, input_start, input_end, horizon, frequency, method, window_size, wape, bias, evaluation_note, source_data_version, status, generated_by, generated_at, data_status, is_synthetic)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'MONTHLY', ?, ?, ?, ?, ?, ?, 'GENERATED', ?, ?, 'SYNTHETIC', 1)`,
+          `INSERT INTO forecast_runs (forecast_run_id, run_number, metric_group, region_code, input_start, input_end, horizon, frequency, method, window_size, alpha, wape, bias, evaluation_note, source_data_version, status, generated_by, generated_at, data_status, is_synthetic)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'MONTHLY', ?, ?, ?, ?, ?, ?, ?, 'GENERATED', ?, ?, 'SYNTHETIC', 1)`,
           forecastRunId,
           runNumber,
           params.metricGroup,
@@ -643,7 +646,8 @@ export async function runForecastJob(
           inputEnd,
           params.horizon,
           params.method,
-          params.windowSize ?? null,
+          params.method === 'MOVING_AVERAGE' ? (params.windowSize ?? 3) : null,
+          effectiveAlpha,
           previewOutput.wape,
           previewOutput.bias,
           `${previewOutput.evaluationNote} Input source: ${sourceDataVersion}.`,

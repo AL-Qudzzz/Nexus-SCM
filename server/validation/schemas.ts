@@ -87,8 +87,9 @@ export const forecastRunSchema = z.object({
   metricGroup: measureGroupEnum.default('SALES'),
   regionCode: nonEmptyStr.default('GLOBAL'),
   horizon: z.coerce.number().int().min(1).max(24).default(6),
-  method: z.enum(['SEASONAL_NAIVE', 'MOVING_AVERAGE']).default('SEASONAL_NAIVE'),
+  method: z.enum(['SEASONAL_NAIVE', 'MOVING_AVERAGE', 'EXPONENTIAL_SMOOTHING']).default('SEASONAL_NAIVE'),
   windowSize: z.coerce.number().int().min(2).max(12).optional(),
+  alpha: z.coerce.number().finite().min(0.05).max(0.95).optional(),
   sourceMode: z.enum(['AUTO', 'OFFICIAL', 'OPERATIONAL', 'COMBINED']).optional(),
   runSync: z.boolean().optional(),
 });

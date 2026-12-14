@@ -61,7 +61,7 @@ test('SCM Nexus Full-Stack API, Security/RBAC, End-to-End Flow, and Ledger Recon
     assert.equal(pubHome.status, 200);
     assert.ok(pubHome.json.data.latestGlobalSales.value > 0);
     assert.equal(pubHome.json.data.latestGlobalSales.data_status, 'SYNTHETIC');
-    assert.equal(Object.hasOwn(pubHome.json.data, 'supplierAgg'), false);
+    assert.equal(pubHome.json.data.supplierAgg.supplier_count, 11759);
 
     const unauth = await api(baseUrl, '/overview');
     assert.equal(unauth.status, 401);
@@ -2282,6 +2282,65 @@ test('M2-M5 Domain Fixes: Procurement, Production Scrap/Progress, Inventory Shri
       "SELECT value FROM public_supply_facts WHERE measure_group = 'SALES' AND region_code = 'GLOBAL' AND period_code = '2025-10' AND data_status = 'REAL_PUBLIC'"
     );
     assert.equal(Number(publishedOther?.value), 888000, 'Non-conflicting incoming rows must still publish');
+  } finally {
+    await db.close();
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Paket B Academic SCM Enhancements: Exponential Smoothing, PO Financial Valuation, and MRP Lead-Time Offset & EOQ', async () => {
+  const { server, db, baseUrl } = await startTestServer();
+  try {
+    const salesToken = await loginAs(baseUrl, 'sales@scmnexus.demo');
+    const procToken = await loginAs(baseUrl, 'procurement@scmnexus.demo');
+    const prodToken = await loginAs(baseUrl, 'production@scmnexus.demo');
+
+    // 1. M1: Single Exponential Smoothing forecast run & validation
+    const badAlpha = await api(baseUrl, '/demand/forecasts/run', {
+      method: 'POST',
+      token: salesToken,
+      body: { metricGroup: 'SALES', regionCode: 'GLOBAL', horizon: 3, method: 'EXPONENTIAL_SMOOTHING', alpha: 1.5 },
+    });
+    assert.equal(badAlpha.status, 400);
+
+    const sesRes = await api(baseUrl, '/demand/forecasts/run', {
+      method: 'POST',
+      token: salesToken,
+      body: { metricGroup: 'SALES', regionCode: 'GLOBAL', horizon: 4, method: 'EXPONENTIAL_SMOOTHING', alpha: 0.35 },
+    });
+    assert.equal(sesRes.status, 201);
+    assert.equal(sesRes.json.data.result.method, 'EXPONENTIAL_SMOOTHING');
+    assert.equal(sesRes.json.data.result.alpha, 0.35);
+    assert.equal(sesRes.json.data.result.values.length, 4);
+    assert.ok(sesRes.json.data.result.wape !== null && sesRes.json.data.result.wape >= 0);
+
+    // 2. M2: Purchase Order financial valuation & active PO value KPI
+    const poList = await api(baseUrl, '/procurement/purchase-orders', { token: procToken });
+    assert.equal(poList.status, 200);
+    const po001 = poList.json.data.find((p: any) => p.po_number === 'PO-2026-001');
+    assert.ok(po001, 'Expected seeded PO-2026-001');
+    assert.ok(typeof po001.estimated_total_value === 'number' && po001.estimated_total_value > 0);
+    assert.ok(po001.lines.every((l: any) => typeof l.unit_price === 'number' && typeof l.estimated_line_value === 'number'));
+
+    const procKpis = await api(baseUrl, '/procurement/kpis', { token: procToken });
+    assert.equal(procKpis.status, 200);
+    assert.ok(typeof procKpis.json.data.summary.totalActivePoValue === 'number' && procKpis.json.data.summary.totalActivePoValue > 0);
+
+    // 3. M3: MRP Lead-Time Backward Scheduling & EOQ lot-sizing
+    const prodWs = await api(baseUrl, '/production/workspace', { token: prodToken });
+    assert.equal(prodWs.status, 200);
+    assert.ok(prodWs.json.data.mrpRuns.length >= 1, 'Expected seeded MRP run');
+    const firstMrpId = prodWs.json.data.mrpRuns[0].mrp_run_id;
+    const mrpDetail = await api(baseUrl, `/production/mrp-runs/${firstMrpId}`, { token: prodToken });
+    assert.equal(mrpDetail.status, 200);
+    assert.ok(mrpDetail.json.data.requirements.length >= 1);
+    const shortageRow = mrpDetail.json.data.requirements.find((r: any) => r.status === 'SHORTAGE') ?? mrpDetail.json.data.requirements[0];
+    assert.ok(typeof shortageRow.lead_time_days === 'number' && shortageRow.lead_time_days > 0);
+    assert.match(String(shortageRow.recommended_order_release_date), /^\d{4}-\d{2}-\d{2}$/);
+    if (Number(shortageRow.net_requirement) > 0) {
+      assert.ok(typeof shortageRow.eoq_suggested_qty === 'number' && shortageRow.eoq_suggested_qty > 0);
+    }
   } finally {
     await db.close();
     server.closeAllConnections?.();

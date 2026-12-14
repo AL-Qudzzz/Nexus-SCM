@@ -668,7 +668,7 @@ export function PublicLandingPage() {
                   {fmtNum(summary?.latestGlobalSales?.value)}
                 </div>
                 <div className="text-xs text-[#667085] mt-1 whitespace-nowrap">
-                  Global sales · Sep 2026
+                  Global sales · {summary?.latestGlobalSales?.period_code ?? 'Sep 2026'}
                 </div>
               </div>
               <div className="hidden sm:block w-px h-10 bg-[#dce4ef]" />
@@ -692,7 +692,7 @@ export function PublicLandingPage() {
                   {fmtNum(summary?.latestExports?.value)}
                 </div>
                 <div className="text-xs text-[#667085] mt-1 whitespace-nowrap">
-                  Japan exports · Sep 2026
+                  Japan exports · {summary?.latestExports?.period_code ?? 'Sep 2026'}
                 </div>
               </div>
             </div>

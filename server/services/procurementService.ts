@@ -2,6 +2,7 @@ import type { DbClient } from '../db/adapter.ts';
 import type { AuthUser } from './authService.ts';
 import { AppError, newId, nextDocNumber, nowIso } from './helpers.ts';
 import { createApprovalRequest, createNotification, notifyRole, recordAuditLog, recordWorkflowEvent } from './workflowService.ts';
+import { calculatePoValuation } from '../domain/rules.ts';
 import { withTransaction } from '../db/connection.ts';
 import { assertRegionScope, assertWarehouseScope, isGlobalScope } from './scopePolicy.ts';
 
@@ -869,10 +870,12 @@ export async function listPurchaseOrders(db: DbClient, supplierIdScope?: string 
     ...args
   );
 
-  const lines = await db.all<Record<string, unknown> & { po_id: string }>(
-    `SELECT l.*, p.part_code, p.part_name
+  const lines = await db.all<Record<string, unknown> & { po_id: string; ordered_qty: number; unit_price: number | null }>(
+    `SELECT l.*, p.part_code, p.part_name, sp.unit_price
      FROM purchase_order_lines l
-     JOIN parts_demo p ON p.part_id = l.part_id`
+     JOIN purchase_orders po ON po.po_id = l.po_id
+     JOIN parts_demo p ON p.part_id = l.part_id
+     LEFT JOIN supplier_parts_demo sp ON sp.supplier_id = po.supplier_id AND sp.part_id = l.part_id`
   );
 
   const confirmations = await db.all<Record<string, unknown> & { po_id: string }>(
@@ -883,12 +886,28 @@ export async function listPurchaseOrders(db: DbClient, supplierIdScope?: string 
     "SELECT * FROM goods_receipts WHERE source_type = 'SUPPLIER_PO' ORDER BY posted_at DESC"
   );
 
-  return orders.map((o) => ({
-    ...o,
-    lines: lines.filter((l) => l.po_id === o.po_id),
-    confirmations: confirmations.filter((c) => c.po_id === o.po_id),
-    goodsReceipts: receipts.filter((r) => r.source_id === o.po_id),
-  }));
+  return orders.map((o) => {
+    const poLines = lines.filter((l) => l.po_id === o.po_id);
+    const valuation = calculatePoValuation({
+      lines: poLines.map((l) => ({
+        orderedQty: Number(l.ordered_qty ?? 0),
+        unitPrice: l.unit_price !== null && l.unit_price !== undefined ? Number(l.unit_price) : null,
+      })),
+    });
+    return {
+      ...o,
+      estimated_total_value: valuation.estimatedTotalValue,
+      priced_line_count: valuation.pricedLineCount,
+      valuation_complete: valuation.isComplete,
+      lines: poLines.map((l, idx) => ({
+        ...l,
+        unit_price: l.unit_price !== null && l.unit_price !== undefined ? Number(l.unit_price) : null,
+        estimated_line_value: valuation.lineValues[idx],
+      })),
+      confirmations: confirmations.filter((c) => c.po_id === o.po_id),
+      goodsReceipts: receipts.filter((r) => r.source_id === o.po_id),
+    };
+  });
 }
 
 export async function getPurchaseOrderById(db: DbClient, poId: string, supplierIdScope?: string | null) {
@@ -1374,6 +1393,20 @@ export async function getProcurementKpis(db: DbClient) {
 
   const onTimeCount = receivedPos.filter((r) => String(r.last_grn_at).slice(0, 10) <= r.expected_delivery_date).length;
 
+  const activePoLines = await db.all<{ ordered_qty: number; unit_price: number | null }>(
+    `SELECT l.ordered_qty, sp.unit_price
+     FROM purchase_order_lines l
+     JOIN purchase_orders po ON po.po_id = l.po_id
+     LEFT JOIN supplier_parts_demo sp ON sp.supplier_id = po.supplier_id AND sp.part_id = l.part_id
+     WHERE po.status NOT IN ('CANCELLED', 'REJECTED')`
+  );
+  const activePoValuation = calculatePoValuation({
+    lines: activePoLines.map((l) => ({
+      orderedQty: Number(l.ordered_qty ?? 0),
+      unitPrice: l.unit_price !== null && l.unit_price !== undefined ? Number(l.unit_price) : null,
+    })),
+  });
+
   const rawPerSupplier = await db.all<{
     supplier_id: string;
     supplier_code: string;
@@ -1415,6 +1448,9 @@ export async function getProcurementKpis(db: DbClient) {
       poConfirmationRatePct: sentOrBeyondPos > 0 ? Number(((confirmedPos / sentOrBeyondPos) * 100).toFixed(1)) : 0,
       supplierOtdPct: receivedPos.length > 0 ? Number(((onTimeCount / receivedPos.length) * 100).toFixed(1)) : null,
       receivedPoSampleSize: receivedPos.length,
+      totalActivePoValue: activePoValuation.estimatedTotalValue,
+      pricedActivePoLines: activePoValuation.pricedLineCount,
+      totalActivePoLines: activePoValuation.totalLineCount,
     },
     perSupplier,
   };

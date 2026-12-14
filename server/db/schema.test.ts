@@ -169,3 +169,47 @@ test('SQLite v3 to v4 migration adds document_sequences, unit_price, PO REJECTED
     await db.close();
   }
 });
+
+test('SQLite v4 to v5 migration adds alpha column and EXPONENTIAL_SMOOTHING method while preserving rows', async () => {
+  const db = createSqliteDatabase(':memory:');
+  try {
+    await applyMigrations(db);
+    await seedDatabase(db);
+
+    const beforeCount = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM forecast_runs');
+    assert.ok(Number(beforeCount?.cnt) >= 1, 'Expected seeded forecast_runs row');
+
+    // Simulate a database at schema version 4 and re-run migrations
+    await db.run('DELETE FROM schema_migrations WHERE version = 5');
+    await applyMigrations(db);
+
+    const v5 = await db.get<{ version: number }>('SELECT version FROM schema_migrations WHERE version = 5');
+    assert.equal(v5?.version, 5);
+
+    const cols = await db.all<{ name: string }>('PRAGMA table_info(forecast_runs)');
+    assert.ok(cols.some((c) => c.name === 'alpha'), 'Expected alpha column on forecast_runs');
+
+    const afterCount = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM forecast_runs');
+    assert.equal(Number(afterCount?.cnt), Number(beforeCount?.cnt));
+
+    // Verify CHECK constraint accepts EXPONENTIAL_SMOOTHING with valid alpha
+    await db.run(
+      `INSERT INTO forecast_runs (
+         forecast_run_id, run_number, metric_group, region_code, input_start, input_end,
+         horizon, frequency, method, window_size, alpha, wape, bias, evaluation_note,
+         source_data_version, status, generated_by, generated_at, data_status, is_synthetic
+       ) VALUES (
+         'FC-V5-CHECK', 'FC-2026-9999', 'SALES', 'GLOBAL', '2024-01', '2026-09',
+         6, 'MONTHLY', 'EXPONENTIAL_SMOOTHING', NULL, 0.3, 4.2, 0.5, 'SES test',
+         'DEMO-TOYOTA', 'GENERATED', 'USR-ADMIN', '2026-10-01T00:00:00Z', 'SYNTHETIC', 1
+       )`
+    );
+    const sesRun = await db.get<{ method: string; alpha: number }>(
+      "SELECT method, alpha FROM forecast_runs WHERE forecast_run_id = 'FC-V5-CHECK'"
+    );
+    assert.equal(sesRun?.method, 'EXPONENTIAL_SMOOTHING');
+    assert.equal(sesRun?.alpha, 0.3);
+  } finally {
+    await db.close();
+  }
+});

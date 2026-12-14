@@ -22,6 +22,7 @@ import {
   Button,
   Card,
   EmptyState,
+  InfoTooltip,
   KpiCard,
   LoadingState,
   Modal,
@@ -749,6 +750,24 @@ export function ProductionPlansAndMrpPage({
                     <th className="py-2.5 px-3 font-semibold text-right">Pasokan Masuk</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Safety Stock</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Kekurangan Bersih</th>
+                    <th className="py-2.5 px-3 font-semibold">
+                      <span className="inline-flex items-center gap-1">
+                        Tgl Rilis Order
+                        <InfoTooltip
+                          title="Lead-Time Backward Scheduling"
+                          content="Tanggal rilis pesanan yang direkomendasikan = Tanggal Dibutuhkan (Need-By Date) dikurangi lead time pemasok terkualifikasi."
+                        />
+                      </span>
+                    </th>
+                    <th className="py-2.5 px-3 font-semibold text-right">
+                      <span className="inline-flex items-center gap-1 justify-end">
+                        Saran EOQ
+                        <InfoTooltip
+                          title="Economic Order Quantity (EOQ)"
+                          content="Lot pemesanan optimal Wilson: ceil(√(2·D·S / H)), dengan D = kebutuhan tahunan (12× net requirement), S = USD 250/PO, dan H = 20% × harga satuan komponen."
+                        />
+                      </span>
+                    </th>
                     <th className="py-2.5 px-3 font-semibold">Status</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Pengadaan</th>
                   </tr>
@@ -765,6 +784,15 @@ export function ProductionPlansAndMrpPage({
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">{formatNumber(r.confirmed_inbound)}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">{formatNumber(r.safety_stock)}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">{formatNumber(r.net_requirement)}</td>
+                      <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
+                        <div className="text-[#0F172A]">{r.recommended_order_release_date || '—'}</div>
+                        <div className="text-[10px] text-[#64748B]">
+                          {r.lead_time_days != null ? `LT ${r.lead_time_days} hr · Need ${r.need_by_date}` : `Need ${r.need_by_date}`}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {r.eoq_suggested_qty != null ? formatNumber(r.eoq_suggested_qty) : '—'}
+                      </td>
                       <td className="py-2.5 px-3"><StatusBadge status={r.status} /></td>
                       <td className="py-2.5 px-3 text-right">
                         {r.linked_pr_number ? (

@@ -12,6 +12,8 @@ import {
   assertValidTrackingTransition,
   validatePodQuantities,
   calculateTransportCo2e,
+  calculatePoValuation,
+  calculateMrpOrderGuidance,
 } from './rules.ts';
 
 // UT-DMD-01..07: Forecast calculations & WAPE/Bias
@@ -168,4 +170,101 @@ test('UT-LOG-06: CO2e returns Not calculated when emission inputs are incomplete
   assert.equal(missing.label, 'Not calculated');
   const complete = calculateTransportCo2e({ distanceKm: 400, loadTons: 10, emissionFactorKgPerTkm: 0.08 });
   assert.equal(complete.co2eKg, 320);
+});
+
+// UT-DMD-08: Single Exponential Smoothing (Paket B - M1)
+test('UT-DMD-08: Single Exponential Smoothing computes smoothed forecast, WAPE, Bias, and validates alpha', () => {
+  const obs = [
+    { periodCode: '2026-01', periodGrain: 'MONTHLY' as const, value: 100 },
+    { periodCode: '2026-02', periodGrain: 'MONTHLY' as const, value: 120 },
+    { periodCode: '2026-03', periodGrain: 'MONTHLY' as const, value: 110 },
+    { periodCode: '2026-04', periodGrain: 'MONTHLY' as const, value: 130 },
+  ];
+  const res = runBaselineForecast({
+    observations: obs,
+    method: 'EXPONENTIAL_SMOOTHING',
+    horizon: 2,
+    alpha: 0.5,
+  });
+  assert.equal(res.values.length, 2);
+  assert.equal(res.values[0].periodCode, '2026-05');
+  assert.equal(res.values[0].forecastQty, 120);
+  assert.equal(res.values[1].periodCode, '2026-06');
+  assert.equal(res.values[1].forecastQty, 120);
+  assert.equal(res.wape, 11.11);
+  assert.equal(res.bias, -11.11);
+
+  assert.throws(
+    () => runBaselineForecast({ observations: obs, method: 'EXPONENTIAL_SMOOTHING', horizon: 2, alpha: 0 }),
+    /alpha/i
+  );
+  assert.throws(
+    () => runBaselineForecast({ observations: obs, method: 'EXPONENTIAL_SMOOTHING', horizon: 2, alpha: 1.2 }),
+    /alpha/i
+  );
+});
+
+// UT-PRC-08: PO Financial Valuation (Paket B - M2)
+test('UT-PRC-08: PO valuation computes exact line totals, aggregate value, and honest null when unpriced', () => {
+  const priced = calculatePoValuation({
+    lines: [
+      { orderedQty: 50, unitPrice: 120 },
+      { orderedQty: 10, unitPrice: 45.5 },
+    ],
+  });
+  assert.deepEqual(priced.lineValues, [6000, 455]);
+  assert.equal(priced.estimatedTotalValue, 6455);
+  assert.equal(priced.pricedLineCount, 2);
+  assert.equal(priced.totalLineCount, 2);
+  assert.equal(priced.isComplete, true);
+
+  const partial = calculatePoValuation({
+    lines: [
+      { orderedQty: 10, unitPrice: 25 },
+      { orderedQty: 5, unitPrice: null },
+    ],
+  });
+  assert.deepEqual(partial.lineValues, [250, null]);
+  assert.equal(partial.estimatedTotalValue, 250);
+  assert.equal(partial.isComplete, false);
+
+  const unpriced = calculatePoValuation({
+    lines: [{ orderedQty: 20, unitPrice: null }],
+  });
+  assert.deepEqual(unpriced.lineValues, [null]);
+  assert.equal(unpriced.estimatedTotalValue, null);
+  assert.equal(unpriced.isComplete, false);
+});
+
+// UT-PRD-08: MRP Lead-Time Backward Scheduling & EOQ Lot Sizing (Paket B - M3)
+test('UT-PRD-08: MRP order guidance computes lead-time release date and Wilson EOQ lot size', () => {
+  const guidance = calculateMrpOrderGuidance({
+    needByDate: '2026-10-20',
+    leadTimeDays: 14,
+    netRequirement: 100,
+    unitPrice: 50,
+    orderingCost: 250,
+    holdingCostRate: 0.2,
+    annualDemandMultiplier: 12,
+  });
+  assert.equal(guidance.recommendedOrderReleaseDate, '2026-10-06');
+  assert.equal(guidance.eoqSuggestedQty, 245);
+
+  const missingPrice = calculateMrpOrderGuidance({
+    needByDate: '2026-10-20',
+    leadTimeDays: 7,
+    netRequirement: 100,
+    unitPrice: null,
+  });
+  assert.equal(missingPrice.recommendedOrderReleaseDate, '2026-10-13');
+  assert.equal(missingPrice.eoqSuggestedQty, null);
+
+  const noShortage = calculateMrpOrderGuidance({
+    needByDate: '2026-10-20',
+    leadTimeDays: 7,
+    netRequirement: 0,
+    unitPrice: 50,
+  });
+  assert.equal(noShortage.recommendedOrderReleaseDate, '2026-10-13');
+  assert.equal(noShortage.eoqSuggestedQty, null);
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  formatCurrencyUsd,
   formatDomainToken,
   formatNumber,
   formatProvenanceDescription,
@@ -26,6 +27,9 @@ test('formats workflow, audit actions, and data-provenance labels in Bahasa Indo
   assert.equal(formatProvenanceLabel('SYNTHETIC'), 'Data simulasi');
   assert.equal(formatProvenanceLabel('OPERATIONAL'), 'Input operasional');
   assert.ok(formatProvenanceDescription('REAL_PUBLIC').length > 10);
+  assert.equal(formatDomainToken('EXPONENTIAL_SMOOTHING'), 'Pemulusan Eksponensial');
+  assert.equal(formatCurrencyUsd(null), '—');
+  assert.match(formatCurrencyUsd(12500), /^USD /);
   assert.equal(formatStatusLabel(null), 'Tidak diketahui');
   assert.equal(formatNumber(null), '—');
 });

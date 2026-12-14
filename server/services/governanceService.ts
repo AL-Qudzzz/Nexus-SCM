@@ -33,6 +33,14 @@ export async function getPublicHomeSummary(db: DbClient) {
      ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, CASE WHEN region_code = 'JAPAN' THEN 0 ELSE 1 END, period_code DESC LIMIT 1`
   );
 
+  const supplierAgg = await db.get<{ fiscal_year: string; supplier_count: number; category: string }>(
+    `SELECT fiscal_year, supplier_count, category
+     FROM public_supplier_aggregates
+     WHERE data_status = 'REAL_PUBLIC' AND category LIKE 'Total suppliers%'
+     ORDER BY fiscal_year DESC
+     LIMIT 1`
+  );
+
   const sourceDocuments = await db.all(
     'SELECT source_document_id, document_code, title, source_type, publication_period, data_status, notes FROM source_documents ORDER BY document_code ASC'
   );
@@ -41,6 +49,7 @@ export async function getPublicHomeSummary(db: DbClient) {
     latestGlobalSales,
     latestGlobalProd,
     latestExports,
+    supplierAgg: supplierAgg ?? null,
     sourceDocuments,
   };
 }

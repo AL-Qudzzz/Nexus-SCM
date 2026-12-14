@@ -1,36 +1,43 @@
 import React from 'react';
 import { AuthProvider, useAuth } from './lib/authContext.tsx';
 import { matchRoute, RouterProvider, useRouter } from './lib/router.tsx';
-import {
-  AboutPage,
-  AccessGuidePage,
-  ForgotPasswordPage,
-  LoginPage,
-  PublicLandingPage,
-  ResetPasswordPage,
-} from './pages/PublicPages.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
-import {
-  AdminPage,
-  CentralApprovalsPage,
-  DataGovernancePage,
-  OverviewPage,
-  ReportsAndOicaPage,
-} from './pages/OverviewAndGovernancePages.tsx';
-import { DemandForecastsPage, DemandPlansAndOrdersPage, DemandSalesPage } from './pages/DemandPages.tsx';
-import { ProcurementOrdersPage, SuppliersAndAssessmentsPage } from './pages/ProcurementPages.tsx';
-import { ProductionOrdersPage, ProductionPlansAndMrpPage } from './pages/ProductionPages.tsx';
-import { GoodsReceiptsAndTransfersPage, InventoryBalancesAndLedgerPage } from './pages/InventoryPages.tsx';
-import { LogisticsShipmentsPage } from './pages/LogisticsPages.tsx';
-import {
-  SupplierCorrectiveActionsPage,
-  SupplierDashboardPage,
-  SupplierPortalShell,
-  SupplierProfilePage,
-  SupplierPurchaseOrdersPage,
-} from './pages/SupplierPortalPages.tsx';
 import { ErrorBoundary, NotFoundPage, ProfilePage } from './components/ui/EntityExtensions.tsx';
 import { AlertBanner, Button, LoadingState } from './components/ui/Primitives.tsx';
+
+const PublicLandingPage = React.lazy(() => import('./pages/PublicPages.tsx').then((m) => ({ default: m.PublicLandingPage })));
+const AboutPage = React.lazy(() => import('./pages/PublicPages.tsx').then((m) => ({ default: m.AboutPage })));
+const AccessGuidePage = React.lazy(() => import('./pages/PublicPages.tsx').then((m) => ({ default: m.AccessGuidePage })));
+const LoginPage = React.lazy(() => import('./pages/PublicPages.tsx').then((m) => ({ default: m.LoginPage })));
+const ForgotPasswordPage = React.lazy(() => import('./pages/PublicPages.tsx').then((m) => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = React.lazy(() => import('./pages/PublicPages.tsx').then((m) => ({ default: m.ResetPasswordPage })));
+
+const OverviewPage = React.lazy(() => import('./pages/OverviewAndGovernancePages.tsx').then((m) => ({ default: m.OverviewPage })));
+const CentralApprovalsPage = React.lazy(() => import('./pages/OverviewAndGovernancePages.tsx').then((m) => ({ default: m.CentralApprovalsPage })));
+const ReportsAndOicaPage = React.lazy(() => import('./pages/OverviewAndGovernancePages.tsx').then((m) => ({ default: m.ReportsAndOicaPage })));
+const DataGovernancePage = React.lazy(() => import('./pages/OverviewAndGovernancePages.tsx').then((m) => ({ default: m.DataGovernancePage })));
+const AdminPage = React.lazy(() => import('./pages/OverviewAndGovernancePages.tsx').then((m) => ({ default: m.AdminPage })));
+
+const DemandSalesPage = React.lazy(() => import('./pages/DemandPages.tsx').then((m) => ({ default: m.DemandSalesPage })));
+const DemandForecastsPage = React.lazy(() => import('./pages/DemandPages.tsx').then((m) => ({ default: m.DemandForecastsPage })));
+const DemandPlansAndOrdersPage = React.lazy(() => import('./pages/DemandPages.tsx').then((m) => ({ default: m.DemandPlansAndOrdersPage })));
+
+const SuppliersAndAssessmentsPage = React.lazy(() => import('./pages/ProcurementPages.tsx').then((m) => ({ default: m.SuppliersAndAssessmentsPage })));
+const ProcurementOrdersPage = React.lazy(() => import('./pages/ProcurementPages.tsx').then((m) => ({ default: m.ProcurementOrdersPage })));
+
+const ProductionPlansAndMrpPage = React.lazy(() => import('./pages/ProductionPages.tsx').then((m) => ({ default: m.ProductionPlansAndMrpPage })));
+const ProductionOrdersPage = React.lazy(() => import('./pages/ProductionPages.tsx').then((m) => ({ default: m.ProductionOrdersPage })));
+
+const InventoryBalancesAndLedgerPage = React.lazy(() => import('./pages/InventoryPages.tsx').then((m) => ({ default: m.InventoryBalancesAndLedgerPage })));
+const GoodsReceiptsAndTransfersPage = React.lazy(() => import('./pages/InventoryPages.tsx').then((m) => ({ default: m.GoodsReceiptsAndTransfersPage })));
+
+const LogisticsShipmentsPage = React.lazy(() => import('./pages/LogisticsPages.tsx').then((m) => ({ default: m.LogisticsShipmentsPage })));
+
+const SupplierPortalShell = React.lazy(() => import('./pages/SupplierPortalPages.tsx').then((m) => ({ default: m.SupplierPortalShell })));
+const SupplierDashboardPage = React.lazy(() => import('./pages/SupplierPortalPages.tsx').then((m) => ({ default: m.SupplierDashboardPage })));
+const SupplierPurchaseOrdersPage = React.lazy(() => import('./pages/SupplierPortalPages.tsx').then((m) => ({ default: m.SupplierPurchaseOrdersPage })));
+const SupplierCorrectiveActionsPage = React.lazy(() => import('./pages/SupplierPortalPages.tsx').then((m) => ({ default: m.SupplierCorrectiveActionsPage })));
+const SupplierProfilePage = React.lazy(() => import('./pages/SupplierPortalPages.tsx').then((m) => ({ default: m.SupplierProfilePage })));
 
 function ForbiddenView({ target }: { target: string }) {
   const { navigate } = useRouter();
@@ -458,7 +465,15 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <RouterProvider>
-          <AppRouterView />
+          <React.Suspense
+            fallback={
+              <div className="min-h-screen bg-[#F4F7FC] flex items-center justify-center">
+                <LoadingState label="Memuat modul..." />
+              </div>
+            }
+          >
+            <AppRouterView />
+          </React.Suspense>
         </RouterProvider>
       </AuthProvider>
     </ErrorBoundary>

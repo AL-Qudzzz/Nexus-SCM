@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Edit3, GitBranch, Paperclip, Plus, Send, Trash2, Wrench } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api.ts';
 import { useAuth } from '../lib/authContext.tsx';
-import { formatDomainToken, formatNumber, formatStatusLabel } from '../lib/format.ts';
+import { formatCurrencyUsd, formatDomainToken, formatNumber, formatStatusLabel } from '../lib/format.ts';
 import { Link } from '../lib/router.tsx';
 import {
   AlertBanner,
@@ -432,7 +432,7 @@ export function SuppliersAndAssessmentsPage({
       </div>
 
       {kpis?.summary && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
           <KpiCard
             label="Pemasok Aktif"
             value={formatNumber(kpis.summary.activeSuppliers)}
@@ -459,6 +459,14 @@ export function SuppliersAndAssessmentsPage({
             value={`${kpis.summary.poConfirmationRatePct}%`}
             help="Persentase PO terkirim yang sudah dikonfirmasi oleh pemasok."
             provenance="SYNTHETIC"
+          />
+          <KpiCard
+            label="Nilai PO Aktif"
+            value={formatCurrencyUsd(kpis.summary.totalActivePoValue)}
+            meta={`${formatNumber(kpis.summary.pricedActivePoLines)}/${formatNumber(kpis.summary.totalActivePoLines)} baris terharga`}
+            help="Estimasi total komitmen PO aktif: Σ (jumlah pesan × harga satuan katalog pemasok)."
+            provenance="SYNTHETIC"
+            tone="blue"
           />
           <KpiCard
             label="OTD Pemasok"
@@ -1682,6 +1690,15 @@ export function ProcurementOrdersPage({
                     <th className="py-2.5 px-3 font-semibold">Nomor PO</th>
                     <th className="py-2.5 px-3 font-semibold">Pemasok & Tujuan</th>
                     <th className="py-2.5 px-3 font-semibold">Baris (Pesan / Konfirmasi / Terima)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">
+                      <span className="inline-flex items-center gap-1 justify-end">
+                        Estimasi Nilai
+                        <InfoTooltip
+                          title="Valuasi PO"
+                          content="Dihitung dari Σ (jumlah dipesan × harga satuan pada katalog pemasok). Jika harga satuan belum diisi, nilainya ditandai belum lengkap."
+                        />
+                      </span>
+                    </th>
                     <th className="py-2.5 px-3 font-semibold">Status</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>
                   </tr>
@@ -1711,6 +1728,12 @@ export function ProcurementOrdersPage({
                           <div className="text-[11px] text-[#15803D] mt-0.5">
                             GRN: {po.goodsReceipts.map((g: any) => g.grn_number).join(', ')}
                           </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="font-semibold text-[#0F172A]">{formatCurrencyUsd(po.estimated_total_value)}</div>
+                        {po.estimated_total_value != null && !po.valuation_complete && (
+                          <div className="text-[10px] text-[#B45309]">Sebagian belum berharga</div>
                         )}
                       </td>
                       <td className="py-2.5 px-3"><StatusBadge status={po.status} /></td>

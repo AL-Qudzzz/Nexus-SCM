@@ -684,6 +684,7 @@ export function createApiRouter(db: DbClient, uploadDir: string) {
         horizon: parsed.horizon,
         method: parsed.method,
         windowSize: parsed.windowSize,
+        alpha: parsed.alpha,
         sourceMode: parsed.sourceMode,
         actor: getActor(req),
         requestId: getReqId(req),

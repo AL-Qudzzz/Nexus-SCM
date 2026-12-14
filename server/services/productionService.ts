@@ -3,7 +3,12 @@ import type { AuthUser } from './authService.ts';
 import { AppError, newId, nextDocNumber, nowIso } from './helpers.ts';
 import { createApprovalRequest, notifyRole, recordAuditLog, recordWorkflowEvent } from './workflowService.ts';
 import { enqueueBackgroundJob } from './workerService.ts';
-import { evaluateMrpRequirement, isDemandPlanEligibleForProduction, type DemandPlanStatus } from '../domain/rules.ts';
+import {
+  calculateMrpOrderGuidance,
+  evaluateMrpRequirement,
+  isDemandPlanEligibleForProduction,
+  type DemandPlanStatus,
+} from '../domain/rules.ts';
 import { postGoodsIssue } from './inventoryService.ts';
 import { withTransaction } from '../db/connection.ts';
 import { assertFactoryScope, assertRegionScope, assertWarehouseScope, isGlobalScope } from './scopePolicy.ts';
@@ -846,7 +851,13 @@ export async function getMrpRunDetail(db: DbClient, mrpRunId: string) {
     mrpRunId
   );
   if (!run) throw new AppError(404, 'NOT_FOUND', 'MRP run not found.');
-  const requirements = await db.all(
+  const rawRequirements = await db.all<
+    Record<string, unknown> & {
+      part_id: string;
+      need_by_date: string;
+      net_requirement: number;
+    }
+  >(
     `SELECT mr.*, p.part_code, p.part_name, p.category, pr.pr_number as linked_pr_number
      FROM material_requirements mr
      JOIN parts_demo p ON p.part_id = mr.part_id
@@ -855,6 +866,39 @@ export async function getMrpRunDetail(db: DbClient, mrpRunId: string) {
      ORDER BY CASE mr.status WHEN 'SHORTAGE' THEN 0 WHEN 'ON_ORDER' THEN 1 ELSE 2 END, p.part_code ASC`,
     mrpRunId
   );
+  const catalogTerms = await db.all<{ part_id: string; lead_time_days: number; unit_price: number | null }>(
+    `SELECT part_id, lead_time_days, unit_price
+     FROM supplier_parts_demo
+     WHERE is_eligible = 1
+     ORDER BY lead_time_days ASC, CASE WHEN unit_price IS NULL THEN 1 ELSE 0 END ASC, unit_price ASC`
+  );
+  const bestByPart = new Map<string, { lead_time_days: number; unit_price: number | null }>();
+  for (const row of catalogTerms) {
+    if (!bestByPart.has(row.part_id)) {
+      bestByPart.set(row.part_id, {
+        lead_time_days: Number(row.lead_time_days),
+        unit_price: row.unit_price !== null && row.unit_price !== undefined ? Number(row.unit_price) : null,
+      });
+    }
+  }
+  const requirements = rawRequirements.map((reqRow) => {
+    const terms = bestByPart.get(reqRow.part_id);
+    const leadTimeDays = terms ? terms.lead_time_days : null;
+    const unitPrice = terms ? terms.unit_price : null;
+    const guidance = calculateMrpOrderGuidance({
+      needByDate: String(reqRow.need_by_date ?? ''),
+      leadTimeDays,
+      netRequirement: Number(reqRow.net_requirement ?? 0),
+      unitPrice,
+    });
+    return {
+      ...reqRow,
+      lead_time_days: leadTimeDays,
+      unit_price: unitPrice,
+      recommended_order_release_date: guidance.recommendedOrderReleaseDate,
+      eoq_suggested_qty: guidance.eoqSuggestedQty,
+    };
+  });
   return { ...run, requirements };
 }
 
