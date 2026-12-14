@@ -76,6 +76,7 @@ export function getAllowedApprovalEntityTypes(actor: AuthUser): string[] {
       'PRODUCTION_PLAN',
       'STOCK_ADJUSTMENT',
       'STOCK_TRANSFER',
+      'DEALER_STOCK_SWAP',
       'ALLOCATION_PLAN',
     ];
   }
@@ -83,8 +84,8 @@ export function getAllowedApprovalEntityTypes(actor: AuthUser): string[] {
   if (actor.permissions.includes('demand.approve')) allowed.push('DEMAND_PLAN', 'DEALER_ORDER');
   if (actor.permissions.includes('procurement.approve')) allowed.push('PURCHASE_REQUEST', 'PURCHASE_ORDER');
   if (actor.permissions.includes('production.approve')) allowed.push('PRODUCTION_PLAN');
-  if (actor.permissions.includes('inventory.approve')) allowed.push('STOCK_ADJUSTMENT', 'STOCK_TRANSFER');
-  if (actor.permissions.includes('logistics.approve')) allowed.push('ALLOCATION_PLAN');
-  return allowed;
+  if (actor.permissions.includes('inventory.approve')) allowed.push('STOCK_ADJUSTMENT', 'STOCK_TRANSFER', 'DEALER_STOCK_SWAP');
+  if (actor.permissions.includes('logistics.approve')) allowed.push('ALLOCATION_PLAN', 'DEALER_STOCK_SWAP');
+  return [...new Set(allowed)];
 }
 

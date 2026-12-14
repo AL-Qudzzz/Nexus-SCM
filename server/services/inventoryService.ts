@@ -189,9 +189,12 @@ export async function reconcileStockLedger(db: DbClient) {
     item_id: string;
     item_code: string;
     on_hand: number;
-  }>('SELECT warehouse_id, item_type, item_id, item_code, on_hand FROM inventory_balances');
+    in_transit: number;
+  }>('SELECT warehouse_id, item_type, item_id, item_code, on_hand, in_transit FROM inventory_balances');
 
   const discrepancies: { warehouseId: string; itemType: string; itemId: string; itemCode: string; balanceOnHand: number; ledgerSum: number }[] = [];
+  const inTransitDiscrepancies: { warehouseId: string; itemType: string; itemId: string; itemCode: string; balanceInTransit: number; expectedInTransit: number }[] = [];
+
   for (const b of balances) {
     const sumRow = await db.get<{ total: number }>(
       'SELECT COALESCE(SUM(qty_delta), 0) as total FROM inventory_movements WHERE warehouse_id = ? AND item_type = ? AND item_id = ?',
@@ -211,11 +214,31 @@ export async function reconcileStockLedger(db: DbClient) {
         ledgerSum: ledgerTotal,
       });
     }
+
+    const transitRow = await db.get<{ total: number }>(
+      "SELECT COALESCE(SUM(dispatched_qty), 0) as total FROM stock_transfers WHERE destination_warehouse_id = ? AND item_type = ? AND item_id = ? AND status = 'IN_TRANSIT'",
+      b.warehouse_id,
+      b.item_type,
+      b.item_id
+    );
+    const inTransit = Number(b.in_transit);
+    const expectedTransit = Number(transitRow?.total ?? 0);
+    if (Math.abs(inTransit - expectedTransit) > 0.001) {
+      inTransitDiscrepancies.push({
+        warehouseId: b.warehouse_id,
+        itemType: b.item_type,
+        itemId: b.item_id,
+        itemCode: b.item_code,
+        balanceInTransit: inTransit,
+        expectedInTransit: expectedTransit,
+      });
+    }
   }
   return {
     checkedCount: balances.length,
-    isReconciled: discrepancies.length === 0,
+    isReconciled: discrepancies.length === 0 && inTransitDiscrepancies.length === 0,
     discrepancies,
+    inTransitDiscrepancies,
   };
 }
 
@@ -1124,9 +1147,15 @@ export async function receiveStockTransfer(
     }
     const dispatchedQty = Number(trf.dispatched_qty);
     const qty = params.receivedQty ?? dispatchedQty;
-    if (qty <= 0 || qty > dispatchedQty) {
+    if (!Number.isFinite(qty) || qty <= 0 || qty > dispatchedQty) {
       throw new AppError(400, 'VALIDATION_ERROR', `Received quantity (${qty}) must be between 1 and ${dispatchedQty}.`);
     }
+    const shrinkageQty = Number((dispatchedQty - qty).toFixed(4));
+    const resolvedDiscrepancyNote =
+      shrinkageQty > 0
+        ? params.discrepancyNote?.trim() ||
+          `Transit shrinkage recorded (${shrinkageQty} unit(s): dispatched ${dispatchedQty}, received ${qty})`
+        : params.discrepancyNote?.trim() || null;
 
     const now = nowIso();
     const { balanceAfter } = await upsertBalanceDelta(db, {
@@ -1137,27 +1166,64 @@ export async function receiveStockTransfer(
       inTransitDelta: -dispatchedQty,
     });
 
-    await db.run(
-      `INSERT INTO inventory_movements (movement_id, movement_number, warehouse_id, item_type, item_id, movement_type, qty_delta, balance_after, source_entity_type, source_entity_id, source_document_number, reversal_of_movement_id, reason, actor_id, occurred_at, idempotency_key)
-       VALUES (?, ?, ?, ?, ?, 'TRANSFER_RECEIPT', ?, ?, 'STOCK_TRANSFER', ?, ?, NULL, ?, ?, ?, NULL)`,
-      newId('MOV'),
-      await nextDocNumber(db, 'inventory_movements', 'movement_number', 'MOV'),
-      trf.destination_warehouse_id,
-      trf.item_type,
-      trf.item_id,
-      qty,
-      balanceAfter,
-      trf.transfer_id,
-      trf.transfer_number,
-      params.discrepancyNote || 'Transfer received at destination',
-      params.actor.userId,
-      now
-    );
+    if (shrinkageQty > 0) {
+      const onHandBefore = Number((balanceAfter - qty).toFixed(4));
+      const fullReceiptBalance = Number((onHandBefore + dispatchedQty).toFixed(4));
+      await db.run(
+        `INSERT INTO inventory_movements (movement_id, movement_number, warehouse_id, item_type, item_id, movement_type, qty_delta, balance_after, source_entity_type, source_entity_id, source_document_number, reversal_of_movement_id, reason, actor_id, occurred_at, idempotency_key)
+         VALUES (?, ?, ?, ?, ?, 'TRANSFER_RECEIPT', ?, ?, 'STOCK_TRANSFER', ?, ?, NULL, ?, ?, ?, NULL)`,
+        newId('MOV'),
+        await nextDocNumber(db, 'inventory_movements', 'movement_number', 'MOV'),
+        trf.destination_warehouse_id,
+        trf.item_type,
+        trf.item_id,
+        dispatchedQty,
+        fullReceiptBalance,
+        trf.transfer_id,
+        trf.transfer_number,
+        `Transfer received from transit (${dispatchedQty} dispatched, ${qty} accepted)`,
+        params.actor.userId,
+        now
+      );
+      await db.run(
+        `INSERT INTO inventory_movements (movement_id, movement_number, warehouse_id, item_type, item_id, movement_type, qty_delta, balance_after, source_entity_type, source_entity_id, source_document_number, reversal_of_movement_id, reason, actor_id, occurred_at, idempotency_key)
+         VALUES (?, ?, ?, ?, ?, 'TRANSFER_SHRINKAGE', ?, ?, 'STOCK_TRANSFER', ?, ?, NULL, ?, ?, ?, NULL)`,
+        newId('MOV'),
+        await nextDocNumber(db, 'inventory_movements', 'movement_number', 'MOV'),
+        trf.destination_warehouse_id,
+        trf.item_type,
+        trf.item_id,
+        -shrinkageQty,
+        balanceAfter,
+        trf.transfer_id,
+        trf.transfer_number,
+        resolvedDiscrepancyNote!,
+        params.actor.userId,
+        now
+      );
+    } else {
+      await db.run(
+        `INSERT INTO inventory_movements (movement_id, movement_number, warehouse_id, item_type, item_id, movement_type, qty_delta, balance_after, source_entity_type, source_entity_id, source_document_number, reversal_of_movement_id, reason, actor_id, occurred_at, idempotency_key)
+         VALUES (?, ?, ?, ?, ?, 'TRANSFER_RECEIPT', ?, ?, 'STOCK_TRANSFER', ?, ?, NULL, ?, ?, ?, NULL)`,
+        newId('MOV'),
+        await nextDocNumber(db, 'inventory_movements', 'movement_number', 'MOV'),
+        trf.destination_warehouse_id,
+        trf.item_type,
+        trf.item_id,
+        qty,
+        balanceAfter,
+        trf.transfer_id,
+        trf.transfer_number,
+        resolvedDiscrepancyNote || 'Transfer received at destination',
+        params.actor.userId,
+        now
+      );
+    }
 
     await db.run(
       "UPDATE stock_transfers SET status = 'RECEIVED', received_qty = ?, discrepancy_note = ?, received_at = ? WHERE transfer_id = ?",
       qty,
-      params.discrepancyNote ?? null,
+      resolvedDiscrepancyNote,
       now,
       trf.transfer_id
     );
@@ -1169,11 +1235,13 @@ export async function receiveStockTransfer(
       action: 'STOCK_TRANSFER_RECEIVED',
       entityType: 'STOCK_TRANSFER',
       entityId: trf.transfer_id,
-      after: { status: 'RECEIVED', receivedQty: qty, balanceAfter },
+      after: { status: 'RECEIVED', receivedQty: qty, shrinkageQty, balanceAfter },
+      reason: resolvedDiscrepancyNote ?? undefined,
       requestId: params.requestId,
     });
     const list = await listTransfers(db);
-    return list.find((t) => (t as { transfer_id: string }).transfer_id === trf.transfer_id);
+    const updated = list.find((t) => (t as { transfer_id: string }).transfer_id === trf.transfer_id);
+    return updated ? { ...updated, shrinkage_qty: shrinkageQty } : updated;
   });
 }
 
@@ -1617,6 +1685,17 @@ export async function createDealerSwap(
       now
     );
 
+    if (status === 'PROPOSED') {
+      await createApprovalRequest(db, {
+        entityType: 'DEALER_STOCK_SWAP',
+        entityId: swapId,
+        entityNumber: swapNum,
+        requiredRoleCode: 'WAREHOUSE_STAFF',
+        submittedBy: params.actor.userId,
+        comment: params.reason.trim(),
+      });
+    }
+
     await recordAuditLog(db, {
       actorId: params.actor.userId,
       actorEmail: params.actor.email,
@@ -1655,9 +1734,11 @@ export async function transitionDealerSwap(
       status: string;
       transfer_id: string | null;
       proposed_by: string;
+      approved_by: string | null;
     }>('SELECT * FROM dealer_stock_swaps WHERE swap_id = ?', params.swapId);
     if (!swap) throw new AppError(404, 'NOT_FOUND', 'Dealer stock swap not found.');
     await assertDealerScope(db, params.actor, swap.source_dealer_id);
+    await assertDealerScope(db, params.actor, swap.target_dealer_id);
 
     const now = nowIso();
     let nextStatus = swap.status;
@@ -1666,18 +1747,44 @@ export async function transitionDealerSwap(
       if (swap.status !== 'DRAFT') throw new AppError(409, 'INVALID_STATE', `Swap ${swap.swap_number} must be DRAFT to propose.`);
       nextStatus = 'PROPOSED';
       await db.run("UPDATE dealer_stock_swaps SET status = 'PROPOSED' WHERE swap_id = ?", swap.swap_id);
+      await createApprovalRequest(db, {
+        entityType: 'DEALER_STOCK_SWAP',
+        entityId: swap.swap_id,
+        entityNumber: swap.swap_number,
+        requiredRoleCode: 'WAREHOUSE_STAFF',
+        submittedBy: params.actor.userId,
+        comment: params.comment,
+      });
     } else if (params.action === 'APPROVE') {
       if (!['DRAFT', 'PROPOSED'].includes(swap.status)) {
         throw new AppError(409, 'INVALID_STATE', `Swap ${swap.swap_number} cannot be approved from ${swap.status}.`);
       }
-      if (!params.actor.permissions.includes('inventory.approve') && !params.actor.permissions.includes('logistics.approve')) {
+      if (
+        !params.actor.permissions.includes('inventory.approve') &&
+        !params.actor.permissions.includes('logistics.approve') &&
+        !params.actor.permissions.includes('approvals.decide')
+      ) {
         throw new AppError(403, 'FORBIDDEN', 'Role lacks inventory.approve or logistics.approve permission.');
+      }
+      const wfSetting = await db.get<{ prevent_self_approval: number }>(
+        "SELECT prevent_self_approval FROM workflow_settings WHERE entity_type = 'DEALER_STOCK_SWAP'"
+      );
+      const preventSelf = wfSetting ? Number(wfSetting.prevent_self_approval) === 1 : true;
+      if (preventSelf && swap.proposed_by === params.actor.userId) {
+        throw new AppError(403, 'SELF_APPROVAL_FORBIDDEN', 'Self-approval is prohibited for dealer stock swaps.');
       }
       nextStatus = 'APPROVED';
       await db.run(
         "UPDATE dealer_stock_swaps SET status = 'APPROVED', approved_by = ?, approved_at = ? WHERE swap_id = ?",
         params.actor.userId,
         now,
+        swap.swap_id
+      );
+      await db.run(
+        "UPDATE approvals SET status = 'APPROVED', decided_by = ?, decided_at = ?, comment = COALESCE(?, comment) WHERE entity_type = 'DEALER_STOCK_SWAP' AND entity_id = ? AND status = 'PENDING'",
+        params.actor.userId,
+        now,
+        params.comment ?? null,
         swap.swap_id
       );
     } else if (params.action === 'DISPATCH') {
@@ -1697,7 +1804,7 @@ export async function transitionDealerSwap(
         swap.requested_qty,
         `Dealer swap ${swap.swap_number}`,
         swap.proposed_by,
-        params.actor.userId,
+        swap.approved_by ?? params.actor.userId,
         now,
         now
       );
@@ -1721,14 +1828,35 @@ export async function transitionDealerSwap(
       if (!['DRAFT', 'PROPOSED'].includes(swap.status)) {
         throw new AppError(409, 'INVALID_STATE', `Swap ${swap.swap_number} cannot be rejected from ${swap.status}.`);
       }
+      if (
+        !params.actor.permissions.includes('inventory.approve') &&
+        !params.actor.permissions.includes('logistics.approve') &&
+        !params.actor.permissions.includes('approvals.decide')
+      ) {
+        throw new AppError(403, 'FORBIDDEN', 'Role lacks approval permission to reject dealer stock swaps.');
+      }
       nextStatus = 'REJECTED';
       await db.run("UPDATE dealer_stock_swaps SET status = 'REJECTED' WHERE swap_id = ?", swap.swap_id);
+      await db.run(
+        "UPDATE approvals SET status = 'REJECTED', decided_by = ?, decided_at = ?, comment = ? WHERE entity_type = 'DEALER_STOCK_SWAP' AND entity_id = ? AND status = 'PENDING'",
+        params.actor.userId,
+        now,
+        params.comment?.trim() || 'Dealer stock swap rejected',
+        swap.swap_id
+      );
     } else if (params.action === 'CANCEL') {
       if (!['DRAFT', 'PROPOSED', 'APPROVED'].includes(swap.status)) {
         throw new AppError(409, 'INVALID_STATE', `Swap ${swap.swap_number} cannot be cancelled from ${swap.status}.`);
       }
       nextStatus = 'CANCELLED';
       await db.run("UPDATE dealer_stock_swaps SET status = 'CANCELLED' WHERE swap_id = ?", swap.swap_id);
+      await db.run(
+        "UPDATE approvals SET status = 'REJECTED', decided_by = ?, decided_at = ?, comment = ? WHERE entity_type = 'DEALER_STOCK_SWAP' AND entity_id = ? AND status = 'PENDING'",
+        params.actor.userId,
+        now,
+        params.comment?.trim() || 'Dealer stock swap cancelled',
+        swap.swap_id
+      );
     } else {
       throw new AppError(400, 'INVALID_ACTION', `Unsupported dealer swap action: ${params.action}`);
     }

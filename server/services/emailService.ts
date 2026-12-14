@@ -29,7 +29,7 @@ export async function sendPasswordResetEmail(params: {
   });
 
   const baseUrl = (params.appUrl || process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
-  const resetLink = `${baseUrl}/forgot-password?token=${encodeURIComponent(params.resetToken)}`;
+  const resetLink = `${baseUrl}/reset-password?token=${encodeURIComponent(params.resetToken)}`;
 
   const info = await transporter.sendMail({
     from,

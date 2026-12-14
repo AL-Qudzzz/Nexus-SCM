@@ -199,6 +199,8 @@ export async function decideApproval(
       (apr.entity_type === 'PRODUCTION_PLAN' && params.actor.permissions.includes('production.approve')) ||
       ((apr.entity_type === 'STOCK_ADJUSTMENT' || apr.entity_type === 'STOCK_TRANSFER') &&
         params.actor.permissions.includes('inventory.approve')) ||
+      (apr.entity_type === 'DEALER_STOCK_SWAP' &&
+        (params.actor.permissions.includes('inventory.approve') || params.actor.permissions.includes('logistics.approve'))) ||
       (apr.entity_type === 'ALLOCATION_PLAN' && params.actor.permissions.includes('logistics.approve'));
 
     if (!canDecide) {
@@ -279,7 +281,7 @@ export async function decideApproval(
         actorId: params.actor.userId,
       });
     } else if (apr.entity_type === 'PURCHASE_ORDER') {
-      const nextStatus = params.decision === 'APPROVED' ? 'APPROVED' : 'DRAFT';
+      const nextStatus = params.decision === 'APPROVED' ? 'APPROVED' : params.decision === 'REJECTED' ? 'REJECTED' : 'DRAFT';
       await db.run(
         'UPDATE purchase_orders SET status = ?, approved_by = ?, approved_at = ? WHERE po_id = ?',
         nextStatus,
@@ -340,13 +342,16 @@ export async function decideApproval(
         }
         const movId = newId('MOV');
         const movNum = await nextDocNumber(db, 'inventory_movements', 'movement_number', 'MOV');
-        await db.run(
+        const upd = await db.run(
           'UPDATE inventory_balances SET on_hand = ?, version = version + 1, updated_at = ? WHERE balance_id = ? AND version = ?',
           newOnHand,
           now,
           bal.balance_id,
           bal.version
         );
+        if (upd.changes === 0) {
+          throw new AppError(409, 'CONCURRENCY_CONFLICT', 'Inventory balance changed concurrently; retry stock adjustment approval.');
+        }
         await db.run(
           `INSERT INTO inventory_movements (movement_id, movement_number, warehouse_id, item_type, item_id, movement_type, qty_delta, balance_after, source_entity_type, source_entity_id, source_document_number, reversal_of_movement_id, reason, actor_id, occurred_at, idempotency_key)
            VALUES (?, ?, ?, ?, ?, 'ADJUSTMENT', ?, ?, 'STOCK_ADJUSTMENT', ?, ?, NULL, ?, ?, ?, NULL)`,
@@ -393,6 +398,24 @@ export async function decideApproval(
         aggregateType: 'STOCK_TRANSFER',
         aggregateId: apr.entity_id,
         previousStatus: 'REQUESTED',
+        newStatus: nextStatus,
+        correlationId: corrId,
+        actorId: params.actor.userId,
+      });
+    } else if (apr.entity_type === 'DEALER_STOCK_SWAP') {
+      const nextStatus = params.decision === 'APPROVED' ? 'APPROVED' : params.decision === 'REJECTED' ? 'REJECTED' : 'DRAFT';
+      await db.run(
+        'UPDATE dealer_stock_swaps SET status = ?, approved_by = ?, approved_at = ? WHERE swap_id = ?',
+        nextStatus,
+        params.decision === 'APPROVED' ? params.actor.userId : null,
+        params.decision === 'APPROVED' ? now : null,
+        apr.entity_id
+      );
+      await recordWorkflowEvent(db, {
+        eventType: `DealerStockSwap${params.decision}`,
+        aggregateType: 'DEALER_STOCK_SWAP',
+        aggregateId: apr.entity_id,
+        previousStatus: 'PROPOSED',
         newStatus: nextStatus,
         correlationId: corrId,
         actorId: params.actor.userId,
@@ -576,7 +599,7 @@ export async function getWorkflowTraceability(db: DbClient, entityType: string, 
         entityId: m.mrp_run_id,
         reference: m.run_number,
         status: m.status,
-        route: '/app/production/mrp',
+        route: `/app/production/mrp-runs/${m.mrp_run_id}`,
       });
     }
   } else if (normType === 'PRODUCTION_ORDER') {

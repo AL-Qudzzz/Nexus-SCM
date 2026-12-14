@@ -18,7 +18,7 @@ export async function listSuppliers(db: DbClient, actor?: AuthUser) {
   );
 
   const parts = await db.all<Record<string, unknown> & { supplier_id: string }>(
-    `SELECT sp.supplier_id, sp.part_id, sp.lead_time_days, sp.is_eligible, p.part_code, p.part_name
+    `SELECT sp.supplier_id, sp.part_id, sp.lead_time_days, sp.unit_price, sp.is_eligible, p.part_code, p.part_name
      FROM supplier_parts_demo sp
      JOIN parts_demo p ON p.part_id = sp.part_id`
   );
@@ -31,8 +31,8 @@ export async function listSuppliers(db: DbClient, actor?: AuthUser) {
   };
 }
 
-export async function getSupplierDetail(db: DbClient, supplierId: string) {
-  const supplier = await db.get<Record<string, unknown>>(
+export async function getSupplierDetail(db: DbClient, supplierId: string, actor?: AuthUser) {
+  const supplier = await db.get<Record<string, unknown> & { region_id: string }>(
     `SELECT s.*, r.region_code, r.region_name
      FROM suppliers_demo s
      JOIN regions r ON r.region_id = s.region_id
@@ -40,6 +40,9 @@ export async function getSupplierDetail(db: DbClient, supplierId: string) {
     supplierId
   );
   if (!supplier) throw new AppError(404, 'NOT_FOUND', 'Supplier not found.');
+  if (actor && actor.roleCode !== 'SUPPLIER_PORTAL_USER') {
+    await assertRegionScope(db, actor, supplier.region_id, 'supplier');
+  }
 
   const parts = await db.all(
     `SELECT sp.*, p.part_code, p.part_name, p.category
@@ -167,7 +170,7 @@ export async function upsertSupplierParts(
   db: DbClient,
   params: {
     supplierId: string;
-    parts: { partId: string; leadTimeDays: number; isEligible: boolean }[];
+    parts: { partId: string; leadTimeDays: number; unitPrice?: number | null; isEligible: boolean }[];
     actor: AuthUser;
     requestId: string;
   }
@@ -181,14 +184,24 @@ export async function upsertSupplierParts(
     await assertRegionScope(db, params.actor, sup.region_id, 'supplier parts');
 
     for (const item of params.parts) {
-      if (item.leadTimeDays < 0) throw new AppError(400, 'VALIDATION_ERROR', 'Lead time days cannot be negative.');
+      if (!Number.isFinite(item.leadTimeDays) || item.leadTimeDays < 0) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Lead time days cannot be negative.');
+      }
+      const price = item.unitPrice === undefined || item.unitPrice === null ? null : Number(item.unitPrice);
+      if (price !== null && (!Number.isFinite(price) || price < 0)) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Unit price cannot be negative.');
+      }
       await db.run(
-        `INSERT INTO supplier_parts_demo (supplier_id, part_id, lead_time_days, is_eligible)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(supplier_id, part_id) DO UPDATE SET lead_time_days = excluded.lead_time_days, is_eligible = excluded.is_eligible`,
+        `INSERT INTO supplier_parts_demo (supplier_id, part_id, lead_time_days, unit_price, is_eligible)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(supplier_id, part_id) DO UPDATE SET
+           lead_time_days = excluded.lead_time_days,
+           unit_price = COALESCE(excluded.unit_price, supplier_parts_demo.unit_price),
+           is_eligible = excluded.is_eligible`,
         sup.supplier_id,
         item.partId,
         item.leadTimeDays,
+        price,
         item.isEligible ? 1 : 0
       );
     }
@@ -226,13 +239,28 @@ export async function createAssessment(
     supplierId: string;
     assessmentPeriod: string;
     notes?: string;
-    items: { rubricCategory: string; score: number; finding?: string; hasFinding?: boolean; evidenceReference?: string }[];
+    items: { rubricCategory?: string; criterion?: string; score: number; finding?: string; hasFinding?: boolean; evidenceReference?: string }[];
     submitImmediately?: boolean;
     actor: AuthUser;
     requestId: string;
   }
 ) {
   if (!params.items?.length) throw new AppError(400, 'VALIDATION_ERROR', 'Assessment requires at least one rubric item.');
+  const normalizedItems = params.items.map((item) => {
+    const rubricCategory = String(item.rubricCategory ?? item.criterion ?? '').trim();
+    const score = Number(item.score);
+    if (!rubricCategory) throw new AppError(400, 'VALIDATION_ERROR', 'Each assessment item requires rubricCategory.');
+    if (!Number.isFinite(score) || score < 0 || score > 100) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Rubric score must be 0..100.');
+    }
+    return {
+      rubricCategory,
+      score,
+      finding: item.finding ?? '',
+      hasFinding: Boolean(item.hasFinding),
+      evidenceReference: item.evidenceReference ?? '',
+    };
+  });
   return withTransaction(db, async () => {
     const sup = await db.get<{ supplier_id: string; region_id: string }>(
       'SELECT supplier_id, region_id FROM suppliers_demo WHERE supplier_id = ?',
@@ -242,7 +270,7 @@ export async function createAssessment(
     await assertRegionScope(db, params.actor, sup.region_id, 'supplier assessment');
 
     const avgScore = Number(
-      (params.items.reduce((sum, item) => sum + Number(item.score), 0) / params.items.length).toFixed(1)
+      (normalizedItems.reduce((sum, item) => sum + item.score, 0) / normalizedItems.length).toFixed(1)
     );
     const assessmentId = newId('ASM');
     const assessmentNumber = await nextDocNumber(db, 'supplier_assessments', 'assessment_number', 'ASM');
@@ -263,17 +291,16 @@ export async function createAssessment(
       now
     );
 
-    for (const item of params.items) {
-      if (item.score < 0 || item.score > 100) throw new AppError(400, 'VALIDATION_ERROR', 'Rubric score must be 0..100.');
+    for (const item of normalizedItems) {
       await db.run(
         'INSERT INTO supplier_assessment_items (item_id, assessment_id, rubric_category, score, finding, has_finding, evidence_reference) VALUES (?, ?, ?, ?, ?, ?, ?)',
         newId('ASMI'),
         assessmentId,
         item.rubricCategory,
         item.score,
-        item.finding ?? '',
+        item.finding,
         item.hasFinding ? 1 : 0,
-        item.evidenceReference ?? ''
+        item.evidenceReference
       );
     }
 
@@ -298,7 +325,7 @@ export async function updateAssessmentDraft(
     assessmentId: string;
     assessmentPeriod?: string;
     notes?: string;
-    items?: { rubricCategory: string; score: number; finding?: string; hasFinding?: boolean; evidenceReference?: string }[];
+    items?: { rubricCategory?: string; criterion?: string; score: number; finding?: string; hasFinding?: boolean; evidenceReference?: string }[];
     submitNow?: boolean;
     actor: AuthUser;
     requestId: string;
@@ -319,19 +346,33 @@ export async function updateAssessmentDraft(
 
     let avgScore = Number(asm.total_score);
     if (params.items && params.items.length > 0) {
-      avgScore = Number((params.items.reduce((sum, item) => sum + Number(item.score), 0) / params.items.length).toFixed(1));
+      const normalizedItems = params.items.map((item) => {
+        const rubricCategory = String(item.rubricCategory ?? item.criterion ?? '').trim();
+        const score = Number(item.score);
+        if (!rubricCategory) throw new AppError(400, 'VALIDATION_ERROR', 'Each assessment item requires rubricCategory.');
+        if (!Number.isFinite(score) || score < 0 || score > 100) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Rubric score must be 0..100.');
+        }
+        return {
+          rubricCategory,
+          score,
+          finding: item.finding ?? '',
+          hasFinding: Boolean(item.hasFinding),
+          evidenceReference: item.evidenceReference ?? '',
+        };
+      });
+      avgScore = Number((normalizedItems.reduce((sum, item) => sum + item.score, 0) / normalizedItems.length).toFixed(1));
       await db.run('DELETE FROM supplier_assessment_items WHERE assessment_id = ?', asm.assessment_id);
-      for (const item of params.items) {
-        if (item.score < 0 || item.score > 100) throw new AppError(400, 'VALIDATION_ERROR', 'Rubric score must be 0..100.');
+      for (const item of normalizedItems) {
         await db.run(
           'INSERT INTO supplier_assessment_items (item_id, assessment_id, rubric_category, score, finding, has_finding, evidence_reference) VALUES (?, ?, ?, ?, ?, ?, ?)',
           newId('ASMI'),
           asm.assessment_id,
           item.rubricCategory,
           item.score,
-          item.finding ?? '',
+          item.finding,
           item.hasFinding ? 1 : 0,
-          item.evidenceReference ?? ''
+          item.evidenceReference
         );
       }
     }
@@ -365,6 +406,13 @@ export async function reviewAssessment(
   db: DbClient,
   params: { assessmentId: string; status: 'UNDER_REVIEW' | 'REVIEWED' | 'REVISION_REQUESTED'; notes?: string; actor: AuthUser; requestId: string }
 ) {
+  if (!['UNDER_REVIEW', 'REVIEWED', 'REVISION_REQUESTED'].includes(params.status)) {
+    throw new AppError(
+      400,
+      'VALIDATION_ERROR',
+      `Invalid assessment review status '${String(params.status)}'. Expected UNDER_REVIEW, REVIEWED, or REVISION_REQUESTED.`
+    );
+  }
   return withTransaction(db, async () => {
     const asm = await db.get<{ assessment_id: string; status: string }>(
       'SELECT * FROM supplier_assessments WHERE assessment_id = ?',
@@ -901,11 +949,16 @@ export async function createPurchaseOrder(
       params.lines.map((l) => l.partId)
     );
 
+    let prLines: { pr_line_id: string; part_id: string; quantity: number }[] = [];
     if (params.prId) {
       const pr = await db.get<{ status: string }>('SELECT status FROM purchase_requests WHERE pr_id = ?', params.prId);
       if (!pr || (pr.status !== 'APPROVED' && pr.status !== 'CONVERTED_TO_PO')) {
         throw new AppError(409, 'INVALID_PR_STATE', 'Purchase Request must be APPROVED before converting to a PO.');
       }
+      prLines = await db.all<{ pr_line_id: string; part_id: string; quantity: number }>(
+        'SELECT pr_line_id, part_id, quantity FROM purchase_request_lines WHERE pr_id = ?',
+        params.prId
+      );
     }
 
     const poId = newId('PO');
@@ -928,18 +981,36 @@ export async function createPurchaseOrder(
 
     for (const l of params.lines) {
       if (l.orderedQty <= 0) throw new AppError(400, 'VALIDATION_ERROR', 'Ordered quantity must be positive.');
+      const resolvedPrLineId =
+        l.prLineId ?? (params.prId ? prLines.find((pl) => pl.part_id === l.partId)?.pr_line_id ?? null : null);
       await db.run(
         "INSERT INTO purchase_order_lines (po_line_id, po_id, pr_line_id, part_id, ordered_qty, confirmed_qty, received_qty, unit) VALUES (?, ?, ?, ?, ?, 0, 0, 'units')",
         newId('POLN'),
         poId,
-        l.prLineId ?? null,
+        resolvedPrLineId,
         l.partId,
         l.orderedQty
       );
     }
 
-    if (params.prId) {
-      await db.run("UPDATE purchase_requests SET status = 'CONVERTED_TO_PO' WHERE pr_id = ?", params.prId);
+    if (params.prId && prLines.length > 0) {
+      const orderedRows = await db.all<{ pr_line_id: string | null; part_id: string; total_ordered: number }>(
+        `SELECT pol.pr_line_id, pol.part_id, COALESCE(SUM(pol.ordered_qty), 0) as total_ordered
+         FROM purchase_order_lines pol
+         JOIN purchase_orders po ON po.po_id = pol.po_id
+         WHERE po.pr_id = ? AND po.status NOT IN ('CANCELLED', 'REJECTED')
+         GROUP BY pol.pr_line_id, pol.part_id`,
+        params.prId
+      );
+      const allLinesCovered = prLines.every((pl) => {
+        const coveredQty = orderedRows
+          .filter((row) => row.pr_line_id === pl.pr_line_id || (row.pr_line_id === null && row.part_id === pl.part_id))
+          .reduce((sum, row) => sum + Number(row.total_ordered ?? 0), 0);
+        return coveredQty >= Number(pl.quantity);
+      });
+      if (allLinesCovered) {
+        await db.run("UPDATE purchase_requests SET status = 'CONVERTED_TO_PO' WHERE pr_id = ?", params.prId);
+      }
     }
 
     await recordAuditLog(db, {
@@ -1016,7 +1087,7 @@ export async function updatePurchaseOrderDraft(
 
 export async function transitionPurchaseOrder(
   db: DbClient,
-  params: { poId: string; action: 'SUBMIT' | 'APPROVE' | 'SEND' | 'CANCEL'; comment?: string; actor: AuthUser; requestId: string }
+  params: { poId: string; action: 'SUBMIT' | 'APPROVE' | 'REJECT' | 'SEND' | 'CANCEL'; comment?: string; actor: AuthUser; requestId: string }
 ) {
   return withTransaction(db, async () => {
     const po = await db.get<{
@@ -1049,7 +1120,7 @@ export async function transitionPurchaseOrder(
       if (!['DRAFT', 'PENDING_APPROVAL'].includes(po.status)) {
         throw new AppError(409, 'INVALID_STATE', `Cannot approve PO in status ${po.status}.`);
       }
-      if (!params.actor.permissions.includes('procurement.approve')) {
+      if (!params.actor.permissions.includes('procurement.approve') && !params.actor.permissions.includes('approvals.decide')) {
         throw new AppError(403, 'FORBIDDEN', 'Missing procurement.approve permission.');
       }
       if (po.created_by === params.actor.userId && params.actor.roleCode !== 'SYSTEM_ADMIN') {
@@ -1067,6 +1138,25 @@ export async function transitionPurchaseOrder(
         params.actor.userId,
         now,
         params.comment ?? null,
+        po.po_id
+      );
+    } else if (params.action === 'REJECT') {
+      if (po.status !== 'PENDING_APPROVAL') {
+        throw new AppError(409, 'INVALID_STATE', `Only PENDING_APPROVAL POs can be rejected (current: ${po.status}).`);
+      }
+      if (!params.actor.permissions.includes('procurement.approve') && !params.actor.permissions.includes('approvals.decide')) {
+        throw new AppError(403, 'FORBIDDEN', 'Missing procurement.approve permission.');
+      }
+      if (!params.comment?.trim()) {
+        throw new AppError(400, 'COMMENT_REQUIRED', 'A rejection comment is required when rejecting a Purchase Order.');
+      }
+      nextStatus = 'REJECTED';
+      await db.run("UPDATE purchase_orders SET status = 'REJECTED' WHERE po_id = ?", po.po_id);
+      await db.run(
+        "UPDATE approvals SET status = 'REJECTED', decided_by = ?, decided_at = ?, comment = ? WHERE entity_type = 'PURCHASE_ORDER' AND entity_id = ? AND status = 'PENDING'",
+        params.actor.userId,
+        now,
+        params.comment.trim(),
         po.po_id
       );
     } else if (params.action === 'SEND') {
@@ -1097,6 +1187,8 @@ export async function transitionPurchaseOrder(
         "UPDATE approvals SET status = 'REJECTED', comment = 'PO cancelled' WHERE entity_type = 'PURCHASE_ORDER' AND entity_id = ? AND status = 'PENDING'",
         po.po_id
       );
+    } else {
+      throw new AppError(400, 'INVALID_ACTION', `Unsupported purchase order action: ${String(params.action)}`);
     }
 
     await recordWorkflowEvent(db, {

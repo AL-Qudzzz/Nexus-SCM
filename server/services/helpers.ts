@@ -27,10 +27,51 @@ export function sha256(input: string | Buffer): string {
   return crypto.createHash('sha256').update(input).digest('hex');
 }
 
-export async function nextDocNumber(db: DbClient, table: string, _col: string, prefix: string): Promise<string> {
-  const row = await db.get<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM ${table}`);
-  const seq = String(Number(row?.cnt ?? 0) + 1).padStart(4, '0');
-  return `${prefix}-2026-${seq}`;
+const SAFE_SQL_IDENT = /^[a-z_][a-z0-9_]*$/i;
+
+export async function nextDocNumber(db: DbClient, table: string, col: string, prefix: string): Promise<string> {
+  if (!SAFE_SQL_IDENT.test(table) || !SAFE_SQL_IDENT.test(col)) {
+    throw new AppError(500, 'INVALID_SEQUENCE_TARGET', 'Invalid document sequence table or column identifier.');
+  }
+  const year = new Date().getUTCFullYear();
+  const docPrefix = `${prefix}-${year}-`;
+  const seqKey = `${table}:${prefix}:${year}`;
+  const now = nowIso();
+
+  const existingRows = await db.all<Record<string, unknown>>(
+    `SELECT ${col} as val FROM ${table} WHERE ${col} LIKE ?`,
+    `${docPrefix}%`
+  );
+  let maxExisting = 0;
+  for (const r of existingRows) {
+    const raw = String(r.val ?? '');
+    if (!raw.startsWith(docPrefix)) continue;
+    const match = /^(\d+)$/.exec(raw.slice(docPrefix.length));
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxExisting) maxExisting = n;
+    }
+  }
+
+  const row = await db.get<{ last_value: number }>(
+    `INSERT INTO document_sequences (seq_key, last_value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(seq_key) DO UPDATE SET
+       last_value = CASE
+         WHEN document_sequences.last_value >= ? THEN document_sequences.last_value + 1
+         ELSE ? + 1
+       END,
+       updated_at = excluded.updated_at
+     RETURNING last_value`,
+    seqKey,
+    maxExisting + 1,
+    now,
+    maxExisting,
+    maxExisting
+  );
+
+  const nextVal = Number(row?.last_value ?? maxExisting + 1);
+  return `${docPrefix}${String(nextVal).padStart(4, '0')}`;
 }
 
 export async function withIdempotency<T>(
