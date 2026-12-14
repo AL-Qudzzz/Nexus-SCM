@@ -459,7 +459,9 @@ Roles: System Administrator, Regional Sales Planner, Procurement Staff, Producti
 | Report export | User requests export | Generate scoped export with filters/provenance |
 | Large aggregation | Heavy report | Compute/cache read model |
 
-Job lifecycle: `QUEUED → RUNNING → SUCCEEDED | FAILED`; retry moves through `RETRY_QUEUED`. Persist job ID, type, requester, input snapshot, status, timestamps, safe error summary and retry count.
+Job lifecycle (target): `QUEUED → RUNNING → SUCCEEDED | FAILED`; retry moves through `RETRY_QUEUED`. Persist job ID, type, requester, input snapshot, status, timestamps, safe error summary and retry count.
+
+**Current implementation gap:** The repository stores job records, but schedules execution and automatic retries with `setImmediate`/`setTimeout` inside the application process. It has no durable queue consumer or restart recovery, and no manual retry endpoint. Do not treat the target lifecycle above as implemented until a persistent worker and recovery path are added and tested.
 
 ## 13. File storage
 

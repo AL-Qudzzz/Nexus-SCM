@@ -1,83 +1,128 @@
-# SCM Nexus — Toyota Integrated Supply Chain Management
+# SCM Nexus
 
-**SCM Nexus** is an end-to-end, role-based Supply Chain Management (SCM) platform covering public data transparency (`TS202609`, `TS202606`, `SDB25`, `IR24`, `TOM16`, `OICA26`), Demand & Sales Planning, Supplier Collaboration & Procurement, Production & Material Planning (BOM + MRP), Inventory & Warehouse Control (atomic Goods Receipt, Goods Issue, and Transfers), Logistics & Fulfillment (Allocations, Dispatch, Ordered Tracking, Proof of Delivery), an isolated Supplier Portal, Central Approvals, Data Governance, and System Administration.
+SCM Nexus adalah prototipe akademik untuk memodelkan proses supply chain otomotif dengan studi kasus Toyota. Aplikasi menghubungkan data publik yang tersedia, benchmark industri, dan transaksi demonstrasi dalam satu workflow. Aplikasi ini **bukan** sistem internal Toyota dan tidak terhubung ke ERP, MES, DMS, atau sistem produksi Toyota.
 
----
+## Cakupan aplikasi
 
-## Architecture Overview
+- **Demand & Sales Planning**: data penjualan, forecast, pesanan dealer, dan demand plan.
+- **Supplier Collaboration & Procurement**: supplier demo, penilaian, corrective action, purchase request/order, konfirmasi, dan penerimaan.
+- **Production & Material Planning**: rencana produksi, kapasitas, BOM, MRP, dan production order.
+- **Inventory & Warehouse**: saldo dan ledger stok, penerimaan/pengeluaran, transfer, serta kebijakan persediaan.
+- **Logistics & Fulfillment**: alokasi, shipment, dispatch, event tracking, dan proof of delivery.
+- **Data Governance**: katalog sumber, impor, validasi, publikasi, lineage, dan rekonsiliasi snapshot.
 
-- **Frontend (`/src`)**: React 19 + TypeScript + Tailwind CSS v4 + Recharts + Lucide icons + GSAP/Lenis motion (respects `prefers-reduced-motion`). History API SPA routing across public pages (`/`), authenticated workspace (`/app/*`), and isolated Supplier Portal (`/supplier/*`).
-- **Backend (`/server`)**: Express modular monolith (`server.ts`, `/server/routes/api.ts`) with domain calculation rules (`/server/domain/rules.ts`), application services (`/server/services/*`), async job worker (`background_jobs`), scrypt password hashing, single-use reset tokens, server-side fail-closed RBAC, idempotency protection, and immutable audit logging.
-- **Database (`/server/db`)**: Relational schema (`D1–D11`) running on Node 22 `node:sqlite` (`PRAGMA foreign_keys = ON`, WAL mode) persisted to `./data/scm_nexus.db` with transactional ACID updates (`withTransaction`). Container profile also provides PostgreSQL 16 + Redis services via `docker-compose.yml`.
+Alur demo lintas modul yang disiapkan adalah:
 
----
+`Data penjualan + pesanan dealer → demand plan → production plan → BOM/MRP → procurement/receipt bila ada shortage → produksi → stok barang jadi → alokasi → shipment → tracking → proof of delivery`
 
-## Running Locally
+Aktivitas operasional pada alur tersebut adalah **data sintetis untuk demonstrasi**, bukan catatan transaksi Toyota.
 
-### Prerequisites
+## Arsitektur dan database
+
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, Recharts, dan Lucide.
+- **Backend**: Express modular monolith. Aturan bisnis dan workflow berada di `server/domain`, `server/services`, dan `server/routes`.
+- **Database development/test**: SQLite melalui `node:sqlite`, default di `data/scm_nexus.db`. Migrasi dan seed awal dijalankan saat server mulai.
+- **Database production**: PostgreSQL melalui `DATABASE_URL` (termasuk Supabase PostgreSQL). Runtime production tidak otomatis turun ke SQLite jika konfigurasi PostgreSQL tidak tersedia.
+- **Penyimpanan upload**: Supabase private Storage jika `SUPABASE_URL` dan `SUPABASE_SERVICE_ROLE_KEY` tersedia; selain itu file disimpan di disk pada `UPLOAD_DIR`.
+- **Background jobs (batas implementasi saat ini)**: status job disimpan di database, tetapi dispatch/retry berjalan lewat timer di proses aplikasi (`setImmediate`/`setTimeout`). Tidak ada worker durable atau pemulihan job setelah restart; retry manual tidak tersedia.
+
+OICA benchmark disimpan terpisah dari fakta Toyota dan tidak boleh dipakai sebagai KPI operasi Toyota. Status provenance membedakan data publik/benchmark dari data sintetis.
+
+## Menjalankan secara lokal
+
+### Prasyarat
+
 - Node.js `>= 22.14`
+- npm
 
-### 1. Install & Start Development Server
+### Development dengan SQLite
+
 ```bash
 npm install
 npm run dev
 ```
-The full-stack Express + Vite server listens on `http://localhost:3000`. On first boot, the relational schema (`schema.ts`) and baseline dataset (`seed.ts`) are initialized automatically.
 
-### 2. Run Automated Tests, Typecheck & Build
+Server dan frontend tersedia di `http://localhost:3000`. Tanpa `DATABASE_URL`, development memakai SQLite. Lokasi database dapat diubah melalui `DB_PATH`.
+
+### Tes, type check, dan build production
+
 ```bash
-# Unit tests (domain calculations, MRP, WAPE/Bias, inventory, tracking/POD)
-# + Full-stack API, RBAC, Supplier isolation, E2E Demand-to-Delivery, & Ledger reconciliation tests
 npm test
-
-# TypeScript static validation
 npm run lint
-
-# Production bundle
 npm run build
 npm start
 ```
 
-### 3. Docker Compose
+`npm run lint` menjalankan pemeriksaan TypeScript (`tsc --noEmit`). `npm start` menjalankan bundle backend `dist/server.mjs` dan membutuhkan hasil `npm run build` terlebih dahulu. Dalam mode `NODE_ENV=production`, set `DATABASE_URL` ke PostgreSQL serta `INITIAL_ADMIN_EMAIL` dan `INITIAL_ADMIN_PASSWORD` untuk bootstrap administrator pertama (password minimal 16 karakter; `INITIAL_ADMIN_NAME` opsional). SQLite production hanya diizinkan jika `ALLOW_SQLITE_PRODUCTION=true` diatur secara eksplisit. `npm test` memakai database SQLite terisolasi dan tidak mengakses database jaringan secara default. Tes integritas Supabase/PostgreSQL hanya berjalan jika `RUN_LIVE_SUPABASE_TESTS=true` dan `DATABASE_URL` tersedia; tes tersebut read-only, tetapi koneksi live tetap belum terverifikasi pada lingkungan ini karena resolusi DNS gagal. Jalankan hanya terhadap database yang memang berhak kamu inspeksi; gunakan database test terisolasi untuk pengujian tulis atau migrasi.
+
+### Docker Compose
+
 ```bash
 docker compose up --build
 ```
-App listens on `http://localhost:3000` with persistent `/data` volume and `/api/v1/health` healthcheck. Optional external Postgres/Redis services can be started with `docker compose --profile external-db up`.
 
----
+Compose adalah konfigurasi **development/demo lokal**, bukan deployment production: aplikasi memakai PostgreSQL lokal, menjalankan Vite middleware, dan mengaktifkan akun demo. Compose sengaja mengabaikan `DATABASE_URL` serta kredensial Supabase dari environment host agar startup lokal tidak menjalankan migrasi atau seed pada database remote. Aplikasi hanya di-bind ke komputer ini pada `http://localhost:3000`; data PostgreSQL dan file upload disimpan pada named volume Docker. Password akun demo default adalah `DemoPass2026!` (dapat diubah melalui `SEED_DEMO_PASSWORD`). Jangan gunakan atau buka konfigurasi default ini ke jaringan publik. Untuk production, gunakan `NODE_ENV=production`, PostgreSQL yang dikelola sendiri/Supabase, serta bootstrap administrator melalui `INITIAL_ADMIN_EMAIL` dan `INITIAL_ADMIN_PASSWORD`.
 
-## Environment Variables
+## Konfigurasi lingkungan
 
-See `.env.example` for optional overrides:
-- `PORT` (default `3000`)
-- `DB_PATH` (default `./data/scm_nexus.db`)
-- `UPLOAD_DIR` (default `./data/uploads`)
-- `SEED_DEMO_PASSWORD` (optional override for seeded demo users; defaults to `ScmNexusDemo!2026` during initial DB seed)
+Simpan konfigurasi lokal di environment atau `.env.local`; jangan commit secret. Prioritas konfigurasi runtime adalah variabel proses, lalu `.env.local`, lalu `.env` sebagai fallback. `.env.example` hanya template.
 
----
+| Variabel | Kegunaan |
+|---|---|
+| `PORT` | Port HTTP, default `3000`. |
+| `NODE_ENV` | `development` untuk Vite middleware; `production` untuk file hasil build. |
+| `DB_ENGINE` | Pilihan `sqlite` atau `postgres`; default development memilih PostgreSQL bila `DATABASE_URL` ada, selain itu SQLite. |
+| `DATABASE_URL` | Connection string PostgreSQL. Wajib untuk runtime production normal. |
+| `DB_PATH` | Lokasi file SQLite, default `./data/scm_nexus.db`. |
+| `ALLOW_SQLITE_PRODUCTION` | Harus bernilai `true` untuk mengizinkan SQLite pada mode production; PostgreSQL tetap pilihan normal. |
+| `POSTGRES_PASSWORD` | Password database lokal Compose, default khusus pengembangan. |
+| `UPLOAD_DIR` | Lokasi upload lokal, default `./data/uploads`. |
+| `SUPABASE_URL` | URL project Supabase; dapat juga dibaca dari `VITE_SUPABASE_URL`. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Mengaktifkan upload ke private Supabase Storage. Simpan hanya di server, jangan pernah di frontend atau Git. |
+| `SUPABASE_STORAGE_BUCKET` | Nama bucket private, default `scm-nexus-attachments`. |
+| `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD` | Kredensial bootstrap administrator untuk production; password minimal 16 karakter. Wajib disediakan saat seed production pertama kali. |
+| `INITIAL_ADMIN_NAME` | Nama tampilan administrator bootstrap; opsional. |
+| `SEED_DEMO_PASSWORD` | Password akun demo saat akun seed pertama kali dibuat. Mengubah variabel ini tidak mengganti password akun yang sudah ada. |
+| `APP_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Konfigurasi tautan aplikasi dan pengiriman email reset password. Tanpa SMTP, pengiriman email memakai fallback development. |
 
-## Seeded Role Accounts (Synthetic Demo Environment)
+Untuk Supabase sebagai database, `DATABASE_URL` harus menunjuk ke database PostgreSQL project yang sesuai. Konfigurasi Supabase Storage bersifat terpisah dari koneksi database.
 
-All seeded accounts authenticate against the database (`users` table) using per-user salted `scrypt` password hashes. Default seeded password (unless overridden via `SEED_DEMO_PASSWORD` before first seed): `ScmNexusDemo!2026`.
+## Akun demo
 
-| Role | Email | Landing Route | Scope |
-|---|---|---|---|
-| System Administrator | `admin@scmnexus.demo` | `/app/overview` | Full workspace, data governance, users, workflow & audit |
-| Sales & Demand Planner | `sales@scmnexus.demo` | `/app/overview` | Demand analytics, forecasts, dealer orders, demand plans + release |
-| Procurement Officer | `procurement@scmnexus.demo` | `/app/overview` | Suppliers, assessments, CARs, purchase requests, purchase orders |
-| Production & Material Planner | `production@scmnexus.demo` | `/app/overview` | Capacity, BOM, production plans, MRP explosions, production orders |
-| Warehouse & Inventory Staff | `warehouse@scmnexus.demo` | `/app/overview` | Goods Receipts (GRN), Goods Issues, stock transfers, policies |
-| Logistics Coordinator | `logistics@scmnexus.demo` | `/app/overview` | Allocations/reservations, shipments, dispatch, tracking, POD |
-| Supplier Portal (Supplier A) | `supplier.a@scmnexus.demo` | `/supplier/dashboard` | Scoped strictly to `SUP-001` POs, ETA confirmations, CARs |
-| Supplier Portal (Supplier B) | `supplier.b@scmnexus.demo` | `/supplier/dashboard` | Scoped strictly to `SUP-002` POs, ETA confirmations, CARs |
-| Management & Compliance Auditor | `auditor@scmnexus.demo` | `/app/overview` | Strict read-only executive oversight, OICA reports & audit log |
+Daftar berikut adalah akun demo untuk development/test. Password default tanpa Compose adalah `ScmNexusDemo!2026`; Compose memakai `DemoPass2026!`. Keduanya dapat diubah lewat `SEED_DEMO_PASSWORD` sebelum database diinisialisasi. Mengubah variabel setelah akun dibuat tidak mereset password. Pada production, akun demo tidak aktif; administrator awal dibuat dari `INITIAL_ADMIN_EMAIL` dan `INITIAL_ADMIN_PASSWORD`. Jangan gunakan password demo untuk deployment.
 
----
+| Peran | Email |
+|---|---|
+| Administrator | `admin@scmnexus.demo` |
+| Sales & Demand Planner | `sales@scmnexus.demo` |
+| Procurement Officer | `procurement@scmnexus.demo` |
+| Production & Material Planner | `production@scmnexus.demo` |
+| Warehouse & Inventory Staff | `warehouse@scmnexus.demo` |
+| Logistics Coordinator | `logistics@scmnexus.demo` |
+| Supplier Portal A | `supplier.a@scmnexus.demo` |
+| Supplier Portal B | `supplier.b@scmnexus.demo` |
+| Management / Auditor | `auditor@scmnexus.demo` |
 
-## Data Provenance & Governance
+## Dataset, impor, dan batas cakupan
 
-Every record and visualization carries an explicit provenance class:
-- `REAL_PUBLIC` (`PUBLIC DATA`): Official Toyota Motor Corporation statistics (`TS202609`, `TS202606`, `SDB25`, `IR24`).
-- `CASE_REFERENCE` (`CASE REFERENCE`): Literature baseline parameters (`TOM16`).
-- `INDUSTRY_CONTEXT` (`INDUSTRY BENCHMARK`): OICA world production statistics (`OICA26`), isolated in `industry_production_benchmarks` and excluded from Toyota operational KPIs.
-- `SYNTHETIC` (`SIMULATED`): Operational transaction workflow tables (`dealer_orders`, `purchase_orders`, `production_orders`, `inventory_balances`, `shipments`, etc.) flagged with `is_synthetic = 1`.
+Gunakan **Data Governance** untuk memilih tipe sumber dan dokumen yang sesuai, lalu jalankan urutan `stage → validate → publish`. Publikasi impor resmi membutuhkan dokumen sumber yang cocok. Setelah dipublikasikan, fakta dan lineage disimpan di database—workbook tidak perlu dibuat ulang untuk setiap perubahan transaksi. Aksi CRUD pada modul operasional menulis record ke tabel domain masing-masing dan membaca perubahan dari database; tidak menghasilkan atau membutuhkan Excel baru. Jika `DATABASE_URL` aktif, runtime memakai PostgreSQL/Supabase kecuali `DB_ENGINE=sqlite` dipaksa; tanpa URL, development memakai SQLite lokal.
+
+Workbook Toyota yang tersedia berisi disclosure publik, bukan transaksi rinci untuk BOM, stok komponen, PO, atau shipment. Karena itu angka penjualan/produksi tidak otomatis diubah menjadi record operasional tersebut. Data operasional demo tetap ditandai sintetis sampai ada sumber transaksi yang benar.
+
+Workbook Toyota dan OICA diproses dengan format berikut:
+
+- **Toyota (`TS202609`)**: parser mengenali lima tab inti (`Penjualan`, `Produksi`, `Ekspor`, `Penjualan Kendaraan Listrik`, `Penjualan Lexus`) serta tiga tab detail per negara/wilayah. Catatan workbook disimpan sebagai metadata batch. Fakta detail memakai scope `DETAIL_*`, tetap terpisah dari agregat regional, dan tidak ikut KPI, forecast, atau analisis regional. Label detail tingkat atas yang belum dipetakan ditolak saat validasi. Workbook Juni (`TS202606`) adalah snapshot terpisah untuk rekonsiliasi; jangan gabungkan sebagai master kedua.
+- **Periode tahunan Toyota**: parser saat ini mengenali header tahunan 2017–2025 sesuai workbook. PRD menetapkan tahunan 2017–2023 dan bulanan mulai 2024; arti kolom tahunan 2024–2025 perlu dikonfirmasi sebelum aturan impor diubah. Saat ini kolom tersebut tetap disimpan sebagai tahunan.
+- **OICA (`OICA26`)**: parser mengenali tabel utama pada tab `TOTAL`, termasuk baris wilayah, negara, dan total yang disediakan sumber, untuk kategori semua kendaraan dan periode YTD Q1 yang tersedia. Kolom perubahan disimpan sebagai persentase; sumber perbandingan 2026/2025 hanya diterapkan pada observasi YTD 2026. Tabel klasifikasi lanjutan setelah tabel utama, catatan, dan baris nonangka tidak diimpor. Baris agregat dan negara dipertahankan terpisah—aplikasi tidak menghitung ulang total dari negara.
+- **Sumber lain**: katalog seed juga memuat referensi seperti `SDB25`, `IR24`, dan `TOM16`. Keberadaan entri katalog bukan berarti seluruh isi sumber tersebut telah diekstrak sebagai fakta terverifikasi ke database.
+- **Transaksi operasional**: supplier demo, dealer order, stok, PO, produksi, shipment, tracking, dan POD adalah data simulasi kecuali lineage secara eksplisit menunjukkan sumber lain.
+
+Workbook lokal yang disediakan di folder `data toyota/` diabaikan oleh `.gitignore` dan `.dockerignore`. Jangan menghapus pengecualian tersebut atau menambahkan workbook lokal ke commit/push.
+
+## Dokumentasi terkait
+
+- `docs/PRD_SCM_Nexus_Toyota.md` — tujuan produk, batasan, workflow, dan kebutuhan.
+- `docs/ARCHITECTURE.md` — arsitektur target dan model data.
+- `docs/APP-FLOW.md` — navigasi dan alur aplikasi.
+- `docs/TESTING-GUIDE.md` — panduan pengujian.
+- `docs/design.md` — arah visual UI.
