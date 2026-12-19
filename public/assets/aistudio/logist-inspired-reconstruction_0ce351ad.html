@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="A responsive logistics landing page recreation inspired by the visual structure of the Musemind Logist Webflow showcase." />
+  <title>Northstar Freight — Logistics Landing Page</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            ink: '#101827',
+            muted: '#667085',
+            blue: '#3979c9',
+            sky: '#8dbaf4',
+            pale: '#eaf1fb',
+            canvas: '#f4f7fc',
+            line: '#dce4ef',
+            yellow: '#e8b63e'
+          },
+          fontFamily: { sans: ['Inter', 'ui-sans-serif', 'system-ui'] },
+          boxShadow: {
+            soft: '0 18px 55px rgba(28, 58, 101, .09)',
+            card: '0 10px 35px rgba(28, 58, 101, .07)'
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root { --ink:#101827; --blue:#3979c9; --sky:#8dbaf4; --pale:#eaf1fb; --canvas:#f4f7fc; --line:#dce4ef; }
+    * { box-sizing:border-box; }
+    html { scroll-behavior:smooth; }
+    body { font-family:'DM Sans',sans-serif; color:var(--ink); background:#fff; overflow-x:hidden; }
+    h1,h2,h3,h4,.display { font-family:'Manrope',sans-serif; letter-spacing:-.045em; }
+    .container-wide { width:min(1180px, calc(100% - 48px)); margin-inline:auto; }
+    .nav-link { position:relative; color:#586477; transition:color .25s ease; }
+    .nav-link:after { content:''; position:absolute; left:0; bottom:-7px; width:0; height:2px; background:var(--blue); transition:width .25s ease; }
+    .nav-link:hover { color:var(--blue); }
+    .nav-link:hover:after { width:100%; }
+    .btn-primary { display:inline-flex; align-items:center; gap:12px; padding:15px 21px; border-radius:999px; background:var(--blue); color:white; font-weight:700; transition:transform .25s, box-shadow .25s, background .25s; box-shadow:0 10px 24px rgba(57,121,201,.22); }
+    .btn-primary:hover { transform:translateY(-3px); background:#2d69b3; box-shadow:0 15px 28px rgba(57,121,201,.28); }
+    .btn-light { display:inline-flex; align-items:center; gap:10px; padding:14px 20px; border-radius:999px; background:white; color:var(--ink); font-weight:700; border:1px solid var(--line); transition:.25s; }
+    .btn-light:hover { transform:translateY(-3px); border-color:#b7cce7; box-shadow:0 12px 24px rgba(16,24,39,.08); }
+    .soft-grid { background-image:radial-gradient(rgba(57,121,201,.15) 1px,transparent 1px); background-size:20px 20px; }
+    .blob { position:absolute; border-radius:999px; filter:blur(1px); pointer-events:none; }
+    .hero-art { transform-style:preserve-3d; transition:transform .18s ease-out; }
+    .float { animation:float 6s ease-in-out infinite; }
+    .float-slow { animation:float 8s ease-in-out -2s infinite; }
+    .bob { animation:bob 4s ease-in-out infinite; }
+    @keyframes float { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-13px)} }
+    @keyframes bob { 0%,100%{transform:translateY(0) rotate(-1deg)} 50%{transform:translateY(-8px) rotate(1deg)} }
+    @keyframes drift { from{transform:translateX(0)} to{transform:translateX(-50%)} }
+    @keyframes pulse-ring { 0%{transform:scale(.8);opacity:.6} 100%{transform:scale(1.45);opacity:0} }
+    .reveal { opacity:0; transform:translateY(26px); transition:opacity .75s cubic-bezier(.2,.7,.2,1), transform .75s cubic-bezier(.2,.7,.2,1); }
+    .reveal.is-visible { opacity:1; transform:translateY(0); }
+    .reveal-delay-1 { transition-delay:.12s; } .reveal-delay-2 { transition-delay:.22s; } .reveal-delay-3 { transition-delay:.32s; }
+    .service-card { transition:transform .35s cubic-bezier(.2,.7,.2,1), box-shadow .35s, border-color .35s; }
+    .service-card:hover { transform:translateY(-9px); box-shadow:0 22px 45px rgba(28,58,101,.13); border-color:#c4d8f0; }
+    .service-card .card-visual { transition:transform .45s cubic-bezier(.2,.7,.2,1); }
+    .service-card:hover .card-visual { transform:translateY(-5px) scale(1.035); }
+    .icon-circle { transition:transform .3s, background .3s; }
+    .service-card:hover .icon-circle { transform:rotate(-8deg) scale(1.08); background:#dceaff; }
+    .marquee-track { display:flex; width:max-content; animation:drift 34s linear infinite; }
+    .marquee:hover .marquee-track { animation-play-state:paused; }
+    .quote-card { transition:opacity .3s, transform .3s; }
+    .faq-answer { display:grid; grid-template-rows:0fr; transition:grid-template-rows .35s ease; }
+    .faq-answer > div { overflow:hidden; }
+    .faq-item[aria-expanded="true"] .faq-answer { grid-template-rows:1fr; }
+    .faq-item .plus { transition:transform .3s; }
+    .faq-item[aria-expanded="true"] .plus { transform:rotate(45deg); }
+    .hero-orbit { animation:spin 32s linear infinite; transform-origin:center; }
+    @keyframes spin { to{transform:rotate(360deg)} }
+    .page-wipe { position:fixed; z-index:100; inset:0; background:var(--blue); transform:scaleY(0); transform-origin:bottom; pointer-events:none; }
+    .page-wipe.active { animation:wipe .65s cubic-bezier(.76,0,.24,1) forwards; }
+    @keyframes wipe { 0%{transform:scaleY(0);transform-origin:bottom} 45%{transform:scaleY(1);transform-origin:bottom} 55%{transform:scaleY(1);transform-origin:top} 100%{transform:scaleY(0);transform-origin:top} }
+    .mobile-menu { display:none; }
+    .mobile-menu.open { display:block; animation:menuIn .25s ease both; }
+    @keyframes menuIn { from{opacity:0;transform:translateY(-8px)} to{opacity:1;transform:translateY(0)} }
+    @media (prefers-reduced-motion: reduce) {
+      *,*::before,*::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
+      .reveal { opacity:1; transform:none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page-wipe" id="pageWipe"></div>
+  <!-- Navigation -->
+  <header class="fixed top-0 inset-x-0 z-50 bg-white/85 backdrop-blur-xl border-b border-slate-100/80" id="siteHeader">
+    <div class="container-wide h-[82px] flex items-center justify-between">
+      <a href="#home" class="flex items-center gap-3" aria-label="Northstar Freight home">
+        <span class="w-10 h-10 rounded-2xl bg-blue text-white grid place-items-center shadow-lg shadow-blue/20">
+          <svg viewBox="0 0 24 24" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 16.5 12 3l9 13.5-9 4.5-9-4.5Z"/><path d="m3 16.5 9-4.7 9 4.7M12 3v8.8"/></svg>
+        </span>
+        <span class="font-extrabold tracking-[-.05em] text-[20px]">northstar<span class="text-blue">.</span></span>
+      </a>
+      <nav class="hidden lg:flex items-center gap-9 text-[14px] font-semibold">
+        <a class="nav-link" href="#home">Home</a><a class="nav-link" href="#services">Services</a><a class="nav-link" href="#why">Why us</a><a class="nav-link" href="#reviews">Reviews</a><a class="nav-link" href="#faq">FAQ</a>
+      </nav>
+      <div class="hidden lg:block"><a class="btn-primary !py-3 !px-5 text-sm" href="#contact">Request a quote <span aria-hidden="true">↗</span></a></div>
+      <button id="menuToggle" class="lg:hidden w-11 h-11 rounded-xl border border-line grid place-items-center" aria-label="Open navigation" aria-expanded="false">
+        <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+    <div class="mobile-menu lg:hidden border-t border-slate-100 bg-white" id="mobileMenu">
+      <nav class="container-wide py-5 grid gap-4 font-semibold text-slate-600"><a href="#home">Home</a><a href="#services">Services</a><a href="#why">Why us</a><a href="#reviews">Reviews</a><a href="#faq">FAQ</a><a class="btn-primary justify-center mt-1" href="#contact">Request a quote ↗</a></nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section id="home" class="relative overflow-hidden pt-32 pb-20 lg:pt-40 lg:pb-28 bg-canvas">
+      <div class="blob w-[430px] h-[430px] bg-[#dceaff] -right-40 -top-24 opacity-80"></div>
+      <div class="blob w-[180px] h-[180px] bg-[#fff0c8] left-[42%] bottom-[-120px] opacity-70"></div>
+      <div class="container-wide relative grid lg:grid-cols-[.95fr_1.05fr] items-center gap-10 lg:gap-14">
+        <div class="relative z-10">
+          <div class="reveal inline-flex items-center gap-2 rounded-full bg-white border border-[#dbe7f6] px-4 py-2 text-[12px] uppercase tracking-[.14em] font-bold text-blue shadow-sm"><span class="w-2 h-2 rounded-full bg-yellow"></span> Moving business forward</div>
+          <h1 class="reveal reveal-delay-1 mt-7 text-[44px] leading-[1.06] sm:text-6xl lg:text-[68px] font-extrabold max-w-[650px]">Cargo moves.<br><span class="text-blue">Business grows.</span></h1>
+          <p class="reveal reveal-delay-2 mt-6 text-[16px] leading-8 text-muted max-w-[510px]">A connected freight partner for road, ocean and air transport. Move every shipment with clearer coordination and dependable support.</p>
+          <div class="reveal reveal-delay-3 flex flex-wrap items-center gap-3 mt-9"><a href="#services" class="btn-primary">Explore services <span>↗</span></a><a href="#why" class="btn-light"><span class="w-7 h-7 rounded-full bg-pale text-blue grid place-items-center">▶</span> How it works</a></div>
+          <div class="reveal reveal-delay-3 flex flex-wrap items-center gap-7 mt-12 pt-7 border-t border-[#dce4ef] max-w-[500px]">
+            <div><div class="text-2xl font-extrabold display">17k<span class="text-blue">+</span></div><div class="text-xs text-muted mt-1">Shipments supported</div></div>
+            <div class="w-px h-10 bg-line"></div>
+            <div><div class="text-2xl font-extrabold display">98<span class="text-blue">%</span></div><div class="text-xs text-muted mt-1">Customer satisfaction</div></div>
+            <div class="w-px h-10 bg-line"></div>
+            <div><div class="text-2xl font-extrabold display">24/7</div><div class="text-xs text-muted mt-1">Operations support</div></div>
+          </div>
+        </div>
+        <div class="hero-art relative min-h-[420px] lg:min-h-[520px]" id="heroArt">
+          <div class="absolute inset-[6%_3%_4%_8%] rounded-[42%] bg-[#e1edfc]"></div>
+          <div class="absolute top-[8%] right-[12%] w-24 h-24 border border-blue/20 rounded-full hero-orbit"></div>
+          <div class="absolute top-[12%] right-[18%] w-3 h-3 rounded-full bg-yellow shadow-[0_0_0_9px_rgba(232,182,62,.13)]"></div>
+          <div class="absolute bottom-[7%] left-[9%] w-[78%] h-10 rounded-full bg-[#c8d9ef]/60 blur-xl"></div>
+          <!-- Stylized original cargo illustration -->
+          <svg class="absolute inset-0 w-full h-full" viewBox="0 0 650 520" role="img" aria-label="Illustration of a cargo truck, freight boxes and flight route">
+            <defs>
+              <linearGradient id="boxA" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#9fc7f6"/><stop offset="1" stop-color="#5d94d5"/></linearGradient>
+              <linearGradient id="boxB" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#f2cc70"/><stop offset="1" stop-color="#d79e35"/></linearGradient>
+              <linearGradient id="truck" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#4d8bd0"/><stop offset="1" stop-color="#2866ad"/></linearGradient>
+              <filter id="shadow"><feDropShadow dx="0" dy="13" stdDeviation="12" flood-color="#355d8e" flood-opacity=".16"/></filter>
+            </defs>
+            <path d="M90 370c85-33 124-17 196-48s103-108 193-103 84 57 113 31" fill="none" stroke="#8fb8e7" stroke-width="2.5" stroke-dasharray="7 9"/>
+            <path d="M514 231l12 18 20-9" fill="none" stroke="#8fb8e7" stroke-width="2.5"/>
+            <g filter="url(#shadow)">
+              <!-- containers -->
+              <g transform="translate(92 177)"><path d="M0 57 95 10l89 44-95 49Z" fill="#b8d5f7"/><path d="M0 57v104l89 47V103Z" fill="#6e9fd7"/><path d="M89 103v105l95-52V54Z" fill="url(#boxA)"/><path d="M17 66v88M32 74v88M48 82v89M64 91v88" stroke="#d8e9fc" stroke-width="3" opacity=".6"/><path d="M105 108v84M122 99v85M140 90v85M158 80v85" stroke="#d8e9fc" stroke-width="3" opacity=".7"/></g>
+              <g transform="translate(250 118)"><path d="M0 49 80 8l82 40-80 44Z" fill="#ffe3a0"/><path d="M0 49v90l82 42V92Z" fill="#dba94d"/><path d="M82 92v89l80-42V48Z" fill="url(#boxB)"/><path d="M15 58v72M31 67v73M48 75v73M64 83v73" stroke="#fff1cc" stroke-width="3" opacity=".8"/><path d="M98 100v66M114 92v67M132 83v67M148 75v67" stroke="#fff1cc" stroke-width="3" opacity=".75"/></g>
+              <!-- truck -->
+              <g transform="translate(245 285)"><path d="M0 35 143 0l93 46-145 39Z" fill="#b4d6fa"/><path d="M0 35v88l91 48V85Z" fill="#659bd7"/><path d="M91 85v86l145-40V46Z" fill="url(#truck)"/><path d="m236 46 55 17 33 47v40l-88-25Z" fill="#3979c9"/><path d="m254 70 28 9 23 31-50-12Z" fill="#d9efff"/><path d="M0 123 91 171l145-40 88 24-146 54-90-49Z" fill="#e5effb"/><path d="M25 44v75M42 50v75M59 59v74M76 67v74" stroke="#d9eaff" stroke-width="3" opacity=".7"/><circle cx="76" cy="181" r="24" fill="#25394f"/><circle cx="76" cy="181" r="10" fill="#dbe8f7"/><circle cx="264" cy="154" r="24" fill="#25394f"/><circle cx="264" cy="154" r="10" fill="#dbe8f7"/></g>
+            </g>
+            <!-- small parcel and route pin -->
+            <g class="float" transform="translate(75 92)"><circle cx="24" cy="24" r="24" fill="white"/><path d="m11 24 13-7 13 7-13 7Z" fill="#f1c65c"/><path d="M11 24v14l13 7V31Z" fill="#d69d37"/><path d="M24 31v14l13-7V24Z" fill="#f5d68e"/></g>
+            <g class="float-slow" transform="translate(497 330)"><circle cx="35" cy="35" r="35" fill="white"/><path d="M35 13c-10 0-18 8-18 18 0 14 18 29 18 29s18-15 18-29c0-10-8-18-18-18Z" fill="#3979c9"/><circle cx="35" cy="31" r="6" fill="white"/></g>
+            <g transform="translate(463 80) rotate(-13)" class="bob"><path d="m0 20 91-18-27 20 23 19-10 6-35-17-23 15-7-3 12-21Z" fill="#ffffff" stroke="#8eb6e6" stroke-width="2"/><path d="m30 21 34-10-16 13" fill="none" stroke="#8eb6e6" stroke-width="2"/></g>
+          </svg>
+          <div class="absolute left-[2%] top-[52%] float-slow rounded-2xl bg-white shadow-soft px-4 py-3 flex items-center gap-3"><span class="w-10 h-10 rounded-xl bg-[#e8f2ff] text-blue grid place-items-center">✓</span><span><b class="block text-sm">Shipment secured</b><small class="text-muted">Every mile accounted for</small></span></div>
+          <div class="absolute right-[1%] bottom-[7%] float rounded-2xl bg-white shadow-soft px-4 py-3"><small class="text-muted">Global reach</small><div class="font-extrabold text-xl display">80+ <span class="text-sm font-semibold text-blue">routes</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Client strip -->
+    <section class="py-8 border-b border-slate-100 bg-white">
+      <div class="container-wide flex flex-col md:flex-row md:items-center gap-5 md:gap-12">
+        <p class="text-xs uppercase tracking-[.14em] font-bold text-muted whitespace-nowrap">Trusted by teams<br class="hidden md:block"> on the move</p>
+        <div class="marquee overflow-hidden flex-1"><div class="marquee-track items-center gap-16 text-[#9ba8b8] font-extrabold text-xl tracking-tight">
+          <span>northline</span><span>◈ transglobal</span><span>◉ cargohaus</span><span>atlas<span class="text-blue">.</span>co</span><span>◌ freightly</span><span>northline</span><span>◈ transglobal</span><span>◉ cargohaus</span><span>atlas<span class="text-blue">.</span>co</span><span>◌ freightly</span>
+        </div></div>
+      </div>
+    </section>
+
+    <!-- Services -->
+    <section id="services" class="py-24 lg:py-32 bg-white">
+      <div class="container-wide">
+        <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-7 mb-12">
+          <div class="max-w-[610px]"><div class="reveal text-blue font-bold uppercase tracking-[.16em] text-xs">Our transport network</div><h2 class="reveal reveal-delay-1 mt-4 text-4xl lg:text-[52px] leading-[1.08] font-extrabold">The right route for<br><span class="text-blue">every kind of cargo.</span></h2></div>
+          <p class="reveal reveal-delay-2 text-muted leading-7 max-w-[390px]">From local deliveries to international freight, choose a transport option designed around your shipment, timing and destination.</p>
+        </div>
+        <div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <article class="service-card reveal border border-line rounded-[26px] p-5 bg-white">
+            <div class="card-visual h-44 rounded-2xl bg-[#edf4fd] relative overflow-hidden grid place-items-center">
+              <svg viewBox="0 0 220 150" class="w-[90%] h-full"><path d="M20 118h180" stroke="#b5cbe5" stroke-width="2"/><path d="m39 68 68-35 65 34-68 37Z" fill="#b3d2f4"/><path d="M39 68v44l65 32v-40Z" fill="#679bd6"/><path d="M104 104v40l68-35V67Z" fill="#3979c9"/><path d="M52 76v32M67 83v34M82 90v34M117 105v30M135 97v30M153 88v30" stroke="#dcecff" stroke-width="3"/></svg>
+              <span class="absolute top-3 right-3 text-[10px] font-bold tracking-widest text-blue bg-white/80 rounded-full px-3 py-1">01 / LAND</span>
+            </div><div class="flex items-center justify-between mt-5"><h3 class="text-xl font-extrabold">Road freight</h3><span class="icon-circle w-9 h-9 rounded-full bg-pale text-blue grid place-items-center">↗</span></div><p class="text-sm text-muted leading-6 mt-2">Flexible delivery across cities, regions and borders.</p>
+          </article>
+          <article class="service-card reveal reveal-delay-1 border border-line rounded-[26px] p-5 bg-white">
+            <div class="card-visual h-44 rounded-2xl bg-[#f0f5fb] relative overflow-hidden grid place-items-center"><svg viewBox="0 0 220 150" class="w-[90%] h-full"><path d="M18 121h184" stroke="#b5cbe5" stroke-width="2"/><path d="m25 55 68-33 101 49-67 33Z" fill="#a9c9ed"/><path d="M25 55v52l102 49v-52Z" fill="#5e92cf"/><path d="M127 104v52l67-33V71Z" fill="#3979c9"/><path d="M43 65v40M61 74v40M80 83v40M145 111v37M163 101v37M180 92v37" stroke="#dcecff" stroke-width="3"/><path d="M33 112h24M68 129h28" stroke="#f3cd72" stroke-width="4"/></svg><span class="absolute top-3 right-3 text-[10px] font-bold tracking-widest text-blue bg-white/80 rounded-full px-3 py-1">02 / SEA</span></div><div class="flex items-center justify-between mt-5"><h3 class="text-xl font-extrabold">Ocean freight</h3><span class="icon-circle w-9 h-9 rounded-full bg-pale text-blue grid place-items-center">↗</span></div><p class="text-sm text-muted leading-6 mt-2">Scalable shipping for high-volume international cargo.</p>
+          </article>
+          <article class="service-card reveal reveal-delay-2 border border-line rounded-[26px] p-5 bg-white">
+            <div class="card-visual h-44 rounded-2xl bg-[#edf4fd] relative overflow-hidden grid place-items-center"><svg viewBox="0 0 220 150" class="w-[90%] h-full"><path d="M22 113c43-22 90-25 166-6" stroke="#b5cbe5" stroke-width="2" fill="none" stroke-dasharray="5 6"/><path d="m23 76 87-31-26 28 58 8 4 8-70-2-28 25-8-2 12-25Z" fill="#fff" stroke="#6f9fd5" stroke-width="2"/><path d="M111 45 84 73" stroke="#c5dcf5" stroke-width="3"/></svg><span class="absolute top-3 right-3 text-[10px] font-bold tracking-widest text-blue bg-white/80 rounded-full px-3 py-1">03 / AIR</span></div><div class="flex items-center justify-between mt-5"><h3 class="text-xl font-extrabold">Air freight</h3><span class="icon-circle w-9 h-9 rounded-full bg-pale text-blue grid place-items-center">↗</span></div><p class="text-sm text-muted leading-6 mt-2">Time-sensitive cargo with coordinated air connections.</p>
+          </article>
+          <article class="service-card reveal reveal-delay-3 border border-line rounded-[26px] p-5 bg-white">
+            <div class="card-visual h-44 rounded-2xl bg-[#f8f5ed] relative overflow-hidden grid place-items-center"><svg viewBox="0 0 220 150" class="w-[90%] h-full"><path d="M35 118h150" stroke="#d9cba8" stroke-width="2"/><path d="M84 57h53l10 10-10 10H84l-10-10Z" fill="#3979c9"/><path d="M110 39v-13M82 50 68 38M143 50l14-12M87 89l-10 12M136 89l11 12" stroke="#3979c9" stroke-width="4" stroke-linecap="round"/><path d="M100 79v30M120 79v30" stroke="#d8b55b" stroke-width="3"/><rect x="88" y="107" width="46" height="27" rx="4" fill="#f0cc77"/></svg><span class="absolute top-3 right-3 text-[10px] font-bold tracking-widest text-[#9c772d] bg-white/80 rounded-full px-3 py-1">04 / LAST MILE</span></div><div class="flex items-center justify-between mt-5"><h3 class="text-xl font-extrabold">Parcel delivery</h3><span class="icon-circle w-9 h-9 rounded-full bg-pale text-blue grid place-items-center">↗</span></div><p class="text-sm text-muted leading-6 mt-2">A practical final-mile handoff for smaller packages.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Feature split -->
+    <section class="py-24 lg:py-28 bg-canvas overflow-hidden">
+      <div class="container-wide grid lg:grid-cols-2 gap-14 items-center">
+        <div class="relative min-h-[420px] reveal">
+          <div class="absolute left-0 top-5 w-[82%] h-[350px] rounded-[34px] bg-[#dceaff]"></div>
+          <div class="absolute left-[8%] top-[13%] w-[78%] h-[330px] rounded-[30px] bg-white shadow-soft overflow-hidden">
+            <div class="px-6 py-5 flex items-center justify-between border-b border-line"><b class="text-sm">Shipment overview</b><span class="text-[10px] rounded-full bg-[#e7f4ed] text-[#28714f] px-3 py-1 font-bold">ON TRACK</span></div>
+            <div class="p-6"><div class="grid grid-cols-3 gap-3"><div class="bg-canvas rounded-xl p-3"><small class="text-muted">In transit</small><b class="block text-2xl display mt-1">128</b></div><div class="bg-canvas rounded-xl p-3"><small class="text-muted">Delivered</small><b class="block text-2xl display mt-1">942</b></div><div class="bg-canvas rounded-xl p-3"><small class="text-muted">On time</small><b class="block text-2xl display mt-1">96%</b></div></div>
+              <div class="mt-7"><div class="flex justify-between text-xs font-bold"><span>Route progress</span><span class="text-blue">72%</span></div><div class="h-2 bg-[#e9eff7] rounded-full mt-3 overflow-hidden"><div class="h-full w-[72%] bg-blue rounded-full"></div></div></div>
+              <div class="mt-7 space-y-4"><div class="flex items-center gap-3"><span class="w-8 h-8 rounded-full bg-pale text-blue grid place-items-center">✓</span><span class="text-sm">Shipment collected</span><span class="ml-auto text-xs text-muted">08:30</span></div><div class="flex items-center gap-3"><span class="w-8 h-8 rounded-full bg-pale text-blue grid place-items-center">↗</span><span class="text-sm">Departed transit hub</span><span class="ml-auto text-xs text-muted">11:15</span></div><div class="flex items-center gap-3 opacity-45"><span class="w-8 h-8 rounded-full bg-slate-100 grid place-items-center">⌂</span><span class="text-sm">Destination arrival</span><span class="ml-auto text-xs text-muted">Pending</span></div></div>
+            </div>
+          </div>
+          <div class="absolute bottom-2 right-[3%] float bg-white rounded-2xl shadow-soft p-4 flex items-center gap-3"><div class="w-10 h-10 bg-[#fff3d9] text-[#9c772d] rounded-xl grid place-items-center">◎</div><div><b class="text-sm block">Live status view</b><small class="text-muted">Illustrative demo data</small></div></div>
+        </div>
+        <div><div class="reveal text-blue font-bold uppercase tracking-[.16em] text-xs">Connected operations</div><h2 class="reveal reveal-delay-1 mt-4 text-4xl lg:text-[50px] font-extrabold leading-[1.08]">A clearer view of<br>the <span class="text-blue">journey ahead.</span></h2><p class="reveal reveal-delay-2 text-muted leading-7 mt-6 max-w-[500px]">Bring shipment information into one simple view. Help teams coordinate handoffs, respond to exceptions and keep customers informed at every stage.</p><a class="reveal reveal-delay-3 inline-flex items-center gap-3 mt-8 font-bold text-blue group" href="#why">Discover how it works <span class="w-9 h-9 rounded-full border border-blue/30 grid place-items-center group-hover:bg-blue group-hover:text-white transition">↗</span></a></div>
+      </div>
+    </section>
+
+    <!-- Reviews carousel -->
+    <section id="reviews" class="py-24 lg:py-32 bg-white">
+      <div class="container-wide">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10"><div><div class="reveal text-blue font-bold uppercase tracking-[.16em] text-xs">Partner stories</div><h2 class="reveal reveal-delay-1 mt-4 text-4xl lg:text-[50px] font-extrabold">Built around <span class="text-blue">reliability.</span></h2></div><div class="reveal flex gap-2"><button class="carousel-btn" data-dir="prev" aria-label="Previous review">←</button><button class="carousel-btn" data-dir="next" aria-label="Next review">→</button></div></div>
+        <style>.carousel-btn{width:48px;height:48px;border:1px solid var(--line);border-radius:50%;font-size:20px;transition:.25s}.carousel-btn:hover{background:var(--blue);color:#fff;border-color:var(--blue);transform:translateY(-2px)}</style>
+        <div class="grid md:grid-cols-3 gap-4" id="reviewGrid">
+          <article class="quote-card reveal rounded-[26px] bg-canvas p-7 min-h-[260px]"><div class="text-yellow tracking-[.18em]">★★★★★</div><p class="mt-6 text-[17px] leading-7 font-semibold">“The team made complicated handoffs feel much easier to coordinate. We always know who to contact and what happens next.”</p><div class="mt-8 flex items-center gap-3"><div class="w-11 h-11 rounded-full bg-[#c8dcf5] grid place-items-center font-extrabold text-blue">AM</div><div><b class="block text-sm">Alex Morgan</b><small class="text-muted">Operations lead</small></div></div></article>
+          <article class="quote-card reveal reveal-delay-1 rounded-[26px] bg-[#eaf2fc] p-7 min-h-[260px]"><div class="text-yellow tracking-[.18em]">★★★★★</div><p class="mt-6 text-[17px] leading-7 font-semibold">“Communication is clear, updates are easy to follow and the service feels thoughtfully organized from pickup to delivery.”</p><div class="mt-8 flex items-center gap-3"><div class="w-11 h-11 rounded-full bg-white grid place-items-center font-extrabold text-blue">JL</div><div><b class="block text-sm">Jamie Lee</b><small class="text-muted">Supply chain manager</small></div></div></article>
+          <article class="quote-card reveal reveal-delay-2 rounded-[26px] bg-canvas p-7 min-h-[260px]"><div class="text-yellow tracking-[.18em]">★★★★★</div><p class="mt-6 text-[17px] leading-7 font-semibold">“A dependable partner for shipments that need careful planning. The support team is responsive and practical.”</p><div class="mt-8 flex items-center gap-3"><div class="w-11 h-11 rounded-full bg-[#f5e4bb] grid place-items-center font-extrabold text-[#9c772d]">SK</div><div><b class="block text-sm">Sam Kim</b><small class="text-muted">Logistics coordinator</small></div></div></article>
+        </div>
+        <p class="text-[11px] text-muted mt-4">Illustrative testimonial content for this recreation, not claims about the source website or real customers.</p>
+      </div>
+    </section>
+
+    <!-- Why choose us -->
+    <section id="why" class="py-24 lg:py-32 bg-[#f5f8fc]">
+      <div class="container-wide grid lg:grid-cols-[.8fr_1.2fr] gap-14">
+        <div><div class="reveal text-blue font-bold uppercase tracking-[.16em] text-xs">Why work with us</div><h2 class="reveal reveal-delay-1 mt-4 text-4xl lg:text-[50px] leading-[1.08] font-extrabold">Support that<br><span class="text-blue">keeps you moving.</span></h2><p class="reveal reveal-delay-2 text-muted leading-7 mt-6 max-w-[420px]">Useful communication and dependable coordination help make every shipment easier to manage.</p><a href="#contact" class="reveal reveal-delay-3 btn-primary mt-8">Talk to our team ↗</a></div>
+        <div class="grid sm:grid-cols-2 gap-4">
+          <article class="reveal bg-white rounded-[24px] p-7 border border-line"><span class="w-12 h-12 bg-[#e8f2ff] text-blue rounded-2xl grid place-items-center text-xl">◷</span><h3 class="font-extrabold text-xl mt-5">Responsive support</h3><p class="text-sm text-muted leading-6 mt-2">A helpful point of contact when your plans change or questions arise.</p></article>
+          <article class="reveal reveal-delay-1 bg-white rounded-[24px] p-7 border border-line"><span class="w-12 h-12 bg-[#fff4d9] text-[#9c772d] rounded-2xl grid place-items-center text-xl">⌖</span><h3 class="font-extrabold text-xl mt-5">Shipment visibility</h3><p class="text-sm text-muted leading-6 mt-2">Clear status updates so teams can understand the next handoff.</p></article>
+          <article class="reveal reveal-delay-2 bg-white rounded-[24px] p-7 border border-line"><span class="w-12 h-12 bg-[#e8f2ff] text-blue rounded-2xl grid place-items-center text-xl">◇</span><h3 class="font-extrabold text-xl mt-5">Careful handling</h3><p class="text-sm text-muted leading-6 mt-2">Practical planning and packaging considerations for different cargo types.</p></article>
+          <article class="reveal reveal-delay-3 bg-white rounded-[24px] p-7 border border-line"><span class="w-12 h-12 bg-[#e8f5ef] text-[#28714f] rounded-2xl grid place-items-center text-xl">↗</span><h3 class="font-extrabold text-xl mt-5">Smarter coordination</h3><p class="text-sm text-muted leading-6 mt-2">Connected teams and well-defined steps from dispatch to delivery.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- CTA delivery -->
+    <section class="py-16 lg:py-24 bg-white">
+      <div class="container-wide">
+        <div class="relative overflow-hidden rounded-[34px] bg-[#142b49] px-8 py-12 lg:px-16 lg:py-16 text-white">
+          <div class="absolute w-[430px] h-[430px] rounded-full border border-white/10 -right-20 -top-48"></div><div class="absolute w-[300px] h-[300px] rounded-full border border-white/10 right-16 -bottom-56"></div><div class="absolute right-[12%] top-[15%] w-36 h-36 rounded-full bg-blue/25 blur-3xl"></div>
+          <div class="relative grid lg:grid-cols-[1fr_auto] gap-8 items-center"><div><span class="text-xs uppercase tracking-[.18em] font-bold text-[#a9caf1]">Ready when you are</span><h2 class="mt-4 text-4xl lg:text-[54px] font-extrabold leading-[1.06] max-w-[650px]">Let's get your next<br>shipment <span class="text-[#9fc8fa]">moving.</span></h2><p class="mt-5 text-white/65 max-w-[500px] leading-7">Tell us what you need to move and where it needs to go. We'll help you explore a practical option.</p><a href="#contact" class="inline-flex mt-8 items-center gap-3 bg-white text-ink rounded-full px-6 py-4 font-extrabold hover:-translate-y-1 transition">Request a quote <span class="text-blue">↗</span></a></div>
+            <div class="hidden lg:block relative w-[260px] h-[210px]"><svg viewBox="0 0 260 210" class="w-full h-full"><path d="M20 150c45-60 95 25 140-36s45-42 80-72" fill="none" stroke="#9fc8fa" stroke-width="2" stroke-dasharray="6 8"/><g class="float"><path d="m66 100 66-31-21 26 45 6 3 8-53-4-19 22-7-2 8-24Z" fill="#fff"/><circle cx="143" cy="69" r="4" fill="#e8b63e"/></g><g class="float-slow"><rect x="165" y="115" width="55" height="48" rx="6" fill="#3979c9"/><path d="m165 127 27-15 28 15-28 15Z" fill="#8dbaf4"/><path d="M192 142v21" stroke="#d7e9ff" stroke-width="2"/></g></svg></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="py-24 lg:py-28 bg-canvas">
+      <div class="container-wide grid lg:grid-cols-[.75fr_1.25fr] gap-14">
+        <div><div class="reveal text-blue font-bold uppercase tracking-[.16em] text-xs">Need to know</div><h2 class="reveal reveal-delay-1 mt-4 text-4xl lg:text-[48px] leading-[1.08] font-extrabold">Questions,<br><span class="text-blue">made simple.</span></h2><p class="reveal reveal-delay-2 text-muted mt-6 leading-7 max-w-[360px]">A few helpful details to get you started. Still unsure? Send us a note.</p><a href="#contact" class="reveal reveal-delay-3 inline-flex items-center gap-2 text-blue font-bold mt-6">Contact support ↗</a></div>
+        <div class="divide-y divide-[#dce4ef] border-y border-[#dce4ef]" id="faqList">
+          <div class="faq-item py-5" aria-expanded="true"><button class="w-full flex items-center justify-between gap-5 text-left font-extrabold" aria-expanded="true"><span>Which transport options can I ask about?</span><span class="plus text-2xl text-blue font-normal">＋</span></button><div class="faq-answer"><div><p class="pt-3 pr-10 text-sm text-muted leading-7">You can enquire about road, ocean and air freight, as well as final-mile parcel delivery. The suitable option depends on cargo type, origin, destination and timing.</p></div></div></div>
+          <div class="faq-item py-5" aria-expanded="false"><button class="w-full flex items-center justify-between gap-5 text-left font-extrabold" aria-expanded="false"><span>How do I request a shipping estimate?</span><span class="plus text-2xl text-blue font-normal">＋</span></button><div class="faq-answer"><div><p class="pt-3 pr-10 text-sm text-muted leading-7">Use the enquiry form and include your route, cargo description, approximate quantity and preferred schedule. A team member can follow up for missing details.</p></div></div></div>
+          <div class="faq-item py-5" aria-expanded="false"><button class="w-full flex items-center justify-between gap-5 text-left font-extrabold" aria-expanded="false"><span>Can I check the progress of a shipment?</span><span class="plus text-2xl text-blue font-normal">＋</span></button><div class="faq-answer"><div><p class="pt-3 pr-10 text-sm text-muted leading-7">Shipment visibility depends on the service and updates supplied by the operating team. Ask for the tracking reference when your shipment is arranged.</p></div></div></div>
+          <div class="faq-item py-5" aria-expanded="false"><button class="w-full flex items-center justify-between gap-5 text-left font-extrabold" aria-expanded="false"><span>What information should I prepare?</span><span class="plus text-2xl text-blue font-normal">＋</span></button><div class="faq-answer"><div><p class="pt-3 pr-10 text-sm text-muted leading-7">Prepare origin and destination, cargo type, dimensions or weight, handling requirements and target dates. These details help narrow down a suitable service.</p></div></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Contact / Footer -->
+    <section id="contact" class="pt-24 pb-12 bg-white">
+      <div class="container-wide grid lg:grid-cols-[1fr_.9fr] gap-14 pb-20">
+        <div><div class="reveal text-blue font-bold uppercase tracking-[.16em] text-xs">Let's connect</div><h2 class="reveal reveal-delay-1 mt-4 text-4xl lg:text-[50px] font-extrabold leading-[1.08]">A better move<br>starts <span class="text-blue">here.</span></h2><p class="reveal reveal-delay-2 text-muted leading-7 mt-5 max-w-[450px]">Share a few details and we'll get back to you about the next step.</p>
+          <form id="contactForm" class="reveal reveal-delay-3 mt-8 max-w-[510px]"><label for="email" class="block text-xs font-bold text-slate-600 mb-2">WORK EMAIL</label><div class="flex flex-col sm:flex-row gap-2"><input id="email" type="email" required placeholder="you@company.com" class="min-w-0 flex-1 rounded-full border border-line bg-canvas px-5 py-4 outline-none focus:ring-4 focus:ring-blue/10 focus:border-blue"><button class="btn-primary justify-center" type="submit">Send enquiry ↗</button></div><p class="text-xs text-muted mt-3" id="formMessage" aria-live="polite">This demo form validates locally; connect it to your backend or form provider to receive submissions.</p></form>
+        </div>
+        <div class="grid sm:grid-cols-2 gap-4 content-start">
+          <div class="rounded-[24px] bg-canvas p-6"><span class="text-blue text-xl">⌖</span><b class="block mt-5">Visit our office</b><p class="text-sm text-muted leading-6 mt-2">2972 Westheimer Rd.<br>Santa Ana, Illinois 85486</p><a href="#" class="text-blue text-sm font-bold inline-block mt-4">Find on map ↗</a></div>
+          <div class="rounded-[24px] bg-canvas p-6"><span class="text-blue text-xl">✉</span><b class="block mt-5">Email the team</b><p class="text-sm text-muted leading-6 mt-2">hello@northstar.example<br>Replies during business hours</p><a href="mailto:hello@northstar.example" class="text-blue text-sm font-bold inline-block mt-4">Send an email ↗</a></div>
+          <div class="rounded-[24px] bg-[#eaf2fc] p-6 sm:col-span-2 flex items-center justify-between gap-5"><div><b class="block">Have a shipment to plan?</b><p class="text-sm text-muted mt-1">Start with a simple enquiry.</p></div><a href="#home" class="w-12 h-12 rounded-full bg-blue text-white grid place-items-center text-xl hover:rotate-45 transition">↗</a></div>
+        </div>
+      </div>
+      <footer class="border-t border-slate-100 pt-9">
+        <div class="container-wide flex flex-col md:flex-row justify-between gap-8">
+          <div class="max-w-[300px]"><a href="#home" class="inline-flex items-center gap-3"><span class="w-9 h-9 rounded-xl bg-blue text-white grid place-items-center">✦</span><b class="text-xl tracking-tight">northstar<span class="text-blue">.</span></b></a><p class="text-sm text-muted leading-6 mt-4">Freight coordination for businesses that keep the world moving.</p></div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-10 text-sm"><div><b>Explore</b><div class="mt-4 grid gap-3 text-muted"><a href="#home">Home</a><a href="#services">Services</a><a href="#why">Why us</a></div></div><div><b>Company</b><div class="mt-4 grid gap-3 text-muted"><a href="#reviews">Reviews</a><a href="#faq">FAQ</a><a href="#contact">Contact</a></div></div><div><b>Get in touch</b><div class="mt-4 grid gap-3 text-muted"><a href="mailto:hello@northstar.example">Email</a><a href="#contact">Request a quote</a><a href="#contact">Support</a></div></div></div>
+        </div>
+        <div class="container-wide mt-12 pt-5 border-t border-slate-100 flex flex-col sm:flex-row justify-between gap-3 text-xs text-muted"><span>© 2026 Northstar Freight. Concept recreation.</span><span>Privacy · Terms · Accessibility</span></div>
+      </footer>
+    </section>
+  </main>
+
+  <script>
+    // Scroll reveal: fade + rise when sections enter the viewport.
+    const revealObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) { entry.target.classList.add('is-visible'); observer.unobserve(entry.target); }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -35px 0px' });
+    document.querySelectorAll('.reveal').forEach(el => revealObserver.observe(el));
+
+    // Small pointer parallax on the hero illustration (disabled for touch/reduced motion).
+    const heroArt = document.getElementById('heroArt');
+    if (heroArt && matchMedia('(pointer:fine)').matches && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      heroArt.addEventListener('pointermove', (event) => {
+        const r = heroArt.getBoundingClientRect();
+        const x = (event.clientX - r.left) / r.width - .5;
+        const y = (event.clientY - r.top) / r.height - .5;
+        heroArt.style.transform = `perspective(1000px) rotateY(${x * 4}deg) rotateX(${-y * 4}deg)`;
+      });
+      heroArt.addEventListener('pointerleave', () => heroArt.style.transform = 'perspective(1000px) rotateY(0) rotateX(0)');
+    }
+
+    // Mobile navigation.
+    const menuToggle = document.getElementById('menuToggle');
+    const mobileMenu = document.getElementById('mobileMenu');
+    menuToggle.addEventListener('click', () => {
+      const open = mobileMenu.classList.toggle('open');
+      menuToggle.setAttribute('aria-expanded', String(open));
+    });
+    mobileMenu.querySelectorAll('a').forEach(link => link.addEventListener('click', () => {
+      mobileMenu.classList.remove('open'); menuToggle.setAttribute('aria-expanded', 'false');
+    }));
+
+    // FAQ accordion (one open at a time).
+    document.querySelectorAll('.faq-item > button').forEach(button => button.addEventListener('click', () => {
+      const current = button.closest('.faq-item');
+      const wasOpen = current.getAttribute('aria-expanded') === 'true';
+      document.querySelectorAll('.faq-item').forEach(item => {
+        item.setAttribute('aria-expanded', 'false'); item.querySelector('button').setAttribute('aria-expanded', 'false');
+      });
+      if (!wasOpen) { current.setAttribute('aria-expanded', 'true'); button.setAttribute('aria-expanded', 'true'); }
+    }));
+
+    // Testimonial carousel: rotates visible cards in a loop.
+    const reviewGrid = document.getElementById('reviewGrid');
+    const reviewCards = Array.from(reviewGrid.children);
+    document.querySelectorAll('.carousel-btn').forEach(btn => btn.addEventListener('click', () => {
+      const dir = btn.dataset.dir === 'next' ? 1 : -1;
+      if (dir > 0) reviewGrid.append(reviewGrid.firstElementChild);
+      else reviewGrid.prepend(reviewGrid.lastElementChild);
+    }));
+
+    // Demo-only email form; replace this handler with a real API POST.
+    document.getElementById('contactForm').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const email = document.getElementById('email');
+      const msg = document.getElementById('formMessage');
+      if (!email.checkValidity()) { email.reportValidity(); return; }
+      msg.textContent = 'Thanks — the UI validation passed. Connect this form to a real endpoint to store the enquiry.';
+      msg.classList.add('text-blue'); email.value = '';
+    });
+
+    // Smooth anchor navigation; the transition overlay only runs for in-page links.
+    document.querySelectorAll('a[href^="#"]').forEach(link => link.addEventListener('click', () => {
+      const wipe = document.getElementById('pageWipe');
+      if (link.getAttribute('href') !== '#') { wipe.classList.remove('active'); void wipe.offsetWidth; wipe.classList.add('active'); }
+    }));
+  </script>
+</body>
+</html>
