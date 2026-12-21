@@ -5,6 +5,11 @@ import {
   Boxes,
   CheckCheck,
   CheckSquare,
+  ClipboardList,
+  PackageCheck,
+  ShoppingCart,
+  TrendingUp,
+  Wrench,
   ChevronDown,
   ChevronRight,
   Database,
@@ -51,14 +56,14 @@ const INTERNAL_NAV: NavGroup[] = [
     label: 'Rantai Pasok',
     items: [
       { label: 'Penjualan & Permintaan', to: '/app/demand/sales', icon: BarChart3 },
-      { label: 'Forecast', to: '/app/demand/forecasts', icon: BarChart3 },
-      { label: 'Rencana & Pesanan', to: '/app/demand/plans', icon: BarChart3 },
+      { label: 'Forecast', to: '/app/demand/forecasts', icon: TrendingUp },
+      { label: 'Rencana & Pesanan', to: '/app/demand/plans', icon: ClipboardList },
       { label: 'Pemasok & Penilaian', to: '/app/procurement/suppliers', icon: Users },
-      { label: 'Pembelian (PR & PO)', to: '/app/procurement/purchase-orders', icon: Users },
+      { label: 'Pembelian (PR & PO)', to: '/app/procurement/purchase-orders', icon: ShoppingCart },
       { label: 'Rencana Produksi & MRP', to: '/app/production/plans', icon: Factory },
-      { label: 'Order Produksi', to: '/app/production/orders', icon: Factory },
+      { label: 'Order Produksi', to: '/app/production/orders', icon: Wrench },
       { label: 'Stok & Buku Stok', to: '/app/inventory/balances', icon: Boxes },
-      { label: 'Penerimaan & Transfer', to: '/app/inventory/goods-receipts', icon: Boxes },
+      { label: 'Penerimaan & Transfer', to: '/app/inventory/goods-receipts', icon: PackageCheck },
       { label: 'Logistik & Pengiriman', to: '/app/logistics/shipments', icon: Truck },
     ],
   },
@@ -293,12 +298,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         }`}
       >
         <Link to="/app/overview" className="flex items-center gap-2.5" onClick={() => setSidebarOpen(false)}>
-          <div className="w-7 h-7 rounded-lg bg-[#3979C9] text-white flex items-center justify-center font-bold text-xs font-display shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-[#3270BC] text-white flex items-center justify-center font-bold text-xs font-display shrink-0">
             sn
           </div>
           {!compact && (
             <span className="font-display font-bold text-[15px] tracking-[-0.02em] text-[#0F172A] leading-none">
-              scmnexus<span className="text-[#3979C9]">.</span>
+              scmnexus<span className="text-[#3270BC]">.</span>
             </span>
           )}
         </Link>
@@ -330,7 +335,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         : [...current, group.id]
                     )
                   }
-                  className="w-full flex items-center justify-between px-2.5 py-1 mb-1 rounded-md text-left text-[11px] uppercase tracking-wider font-semibold text-[#94A3B8] hover:text-[#475569] cursor-pointer"
+                  className="w-full flex items-center justify-between px-2.5 py-1 mb-1 rounded-md text-left text-[11px] font-semibold text-[#64748B] hover:text-[#475569] cursor-pointer"
                 >
                   <span>{group.label}</span>
                   <ChevronDown
@@ -352,6 +357,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       key={item.to}
                       to={item.to}
                       title={item.label}
+                      aria-label={item.label}
+                      aria-current={active ? 'page' : undefined}
                       onClick={() => setSidebarOpen(false)}
                       className={`flex items-center ${compact ? 'justify-center px-2' : 'gap-2.5 px-2.5'} py-2 rounded-lg text-[13px] transition-colors ${
                         active
@@ -359,7 +366,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           : 'text-[#475569] font-medium hover:bg-[#F8FAFC] hover:text-[#0F172A]'
                       }`}
                     >
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#3979C9]' : 'text-[#64748B]'}`} />
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#3270BC]' : 'text-[#64748B]'}`} />
                       {!compact && <span className="truncate">{item.label}</span>}
                     </Link>
                   );
@@ -373,7 +380,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="p-3 border-t border-[#EEF2F6] bg-[#F8FAFC]">
         {!compact && (
           <>
-            <Link to="/app/profile" className="block text-xs font-semibold text-[#0F172A] truncate hover:text-[#3979C9]">
+            <Link to="/app/profile" className="block text-xs font-semibold text-[#0F172A] truncate hover:text-[#3270BC]">
               {user?.displayName}
             </Link>
             <div className="text-[11px] text-[#64748B] mt-0.5 truncate">{user?.roleName || user?.roleCode}</div>
@@ -447,13 +454,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
 
             <div ref={searchContainerRef} className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-2.5" />
+              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-2.5" />
               <input
                 type="search"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
                 placeholder="Cari dokumen, PO, order, atau pengiriman..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3979C9]/25 focus:border-[#3979C9]"
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3270BC]/25 focus:border-[#3270BC]"
               />
               {searchResults.length > 0 && (
                 <div className="absolute left-0 right-0 top-10 bg-white border border-[#E2E8F0] rounded-xl shadow-lg z-40 divide-y divide-[#EEF2F6] max-h-64 overflow-y-auto">
@@ -511,7 +518,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         <button
                           type="button"
                           onClick={markAllRead}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3979C9] hover:underline cursor-pointer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3270BC] hover:underline cursor-pointer"
                         >
                           <CheckCheck className="w-3 h-3" /> Tandai dibaca
                         </button>
@@ -569,7 +576,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span>Info data</span>
             <InfoTooltip
               title="Pemisahan Asal Data"
-              content="Data publik Toyota, benchmark industri OICA, input operasional/CRUD pengguna, dan transaksi simulasi dicatat dengan tag asal data terpisah."
+              content="Data publik Toyota, benchmark industri OICA, input operasional pengguna, dan transaksi simulasi dicatat dengan tag asal data terpisah."
               placement="bottom"
             />
           </span>

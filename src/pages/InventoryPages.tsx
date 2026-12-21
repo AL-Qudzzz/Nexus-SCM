@@ -391,7 +391,7 @@ export function InventoryBalancesAndLedgerPage({
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#1E4D8C]">{formatNumber(b.available)}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">{formatNumber(b.in_transit)}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                        {b.days_of_supply !== null ? `${b.days_of_supply} hr` : '—'}
+                        {b.days_of_supply !== null ? `${b.days_of_supply} hr` : '-'}
                       </td>
                       <td className="py-2.5 px-3"><StatusBadge status={b.health_status} /></td>
                     </tr>
@@ -533,7 +533,7 @@ export function InventoryBalancesAndLedgerPage({
                           <RotateCcw className="w-3 h-3" /> Balik
                         </Button>
                       ) : (
-                        <span className="text-[11px] text-[#94A3B8]">{m.is_reversed ? 'Dibalik' : '—'}</span>
+                        <span className="text-[11px] text-[#64748B]">{m.is_reversed ? 'Dibalik' : '-'}</span>
                       )}
                     </td>
                   </tr>
@@ -667,7 +667,7 @@ export function InventoryBalancesAndLedgerPage({
               >
                 {(master?.warehouses || []).map((w: any) => (
                   <option key={w.warehouse_id} value={w.warehouse_id}>
-                    {w.warehouse_code} — {w.warehouse_name}
+                    {w.warehouse_code} · {w.warehouse_name}
                   </option>
                 ))}
               </select>
@@ -836,7 +836,8 @@ export function GoodsReceiptsAndTransfersPage({
     const whs = master.warehouses || [];
     const parts = master.parts || [];
     const models = master.models || [];
-    const dealers = master.dealers || [];
+    // Swaps move stock between compound warehouses, so only dealers that have one qualify.
+    const dealers = (master.dealers || []).filter((d: any) => d.warehouse_id && d.status === 'ACTIVE');
 
     setTrfForm((prev) => {
       const origValid = whs.some((w: any) => w.warehouse_id === prev.originWarehouseId);
@@ -1468,7 +1469,7 @@ export function GoodsReceiptsAndTransfersPage({
               >
                 {(master?.warehouses || []).map((w: any) => (
                   <option key={w.warehouse_id} value={w.warehouse_id}>
-                    {w.warehouse_code} — {w.warehouse_name}
+                    {w.warehouse_code} · {w.warehouse_name}
                   </option>
                 ))}
               </select>
@@ -1483,7 +1484,7 @@ export function GoodsReceiptsAndTransfersPage({
               >
                 {(master?.warehouses || []).map((w: any) => (
                   <option key={w.warehouse_id} value={w.warehouse_id}>
-                    {w.warehouse_code} — {w.warehouse_name}
+                    {w.warehouse_code} · {w.warehouse_name}
                   </option>
                 ))}
               </select>
@@ -1514,12 +1515,12 @@ export function GoodsReceiptsAndTransfersPage({
                 {trfForm.itemType === 'PART'
                   ? (master?.parts || []).map((p: any) => (
                       <option key={p.part_id} value={p.part_id}>
-                        {p.part_code} — {p.part_name}
+                        {p.part_code} · {p.part_name}
                       </option>
                     ))
                   : (master?.models || []).map((m: any) => (
                       <option key={m.model_id} value={m.model_id}>
-                        {m.model_code} — {m.model_name}
+                        {m.model_code} · {m.model_name}
                       </option>
                     ))}
               </select>
@@ -1636,7 +1637,7 @@ export function GoodsReceiptsAndTransfersPage({
                 onChange={(e) => setSwapForm({ ...swapForm, sourceDealerId: e.target.value })}
                 className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
               >
-                {(master?.dealers || []).map((d: any) => (
+                {(master?.dealers || []).filter((d: any) => d.warehouse_id && d.status === 'ACTIVE').map((d: any) => (
                   <option key={d.dealer_id} value={d.dealer_id}>
                     {d.dealer_name}
                   </option>
@@ -1651,7 +1652,7 @@ export function GoodsReceiptsAndTransfersPage({
                 onChange={(e) => setSwapForm({ ...swapForm, targetDealerId: e.target.value })}
                 className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white"
               >
-                {(master?.dealers || []).map((d: any) => (
+                {(master?.dealers || []).filter((d: any) => d.warehouse_id && d.status === 'ACTIVE').map((d: any) => (
                   <option key={d.dealer_id} value={d.dealer_id}>
                     {d.dealer_name}
                   </option>
@@ -1670,7 +1671,7 @@ export function GoodsReceiptsAndTransfersPage({
               >
                 {(master?.models || []).map((m: any) => (
                   <option key={m.model_id} value={m.model_id}>
-                    {m.model_code} — {m.model_name}
+                    {m.model_code} · {m.model_name}
                   </option>
                 ))}
               </select>

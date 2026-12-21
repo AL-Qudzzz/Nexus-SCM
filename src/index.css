@@ -15,7 +15,7 @@
   --color-ink-muted: #475569;
   --color-ink-subtle: #64748B;
 
-  --color-brand-blue: #3979C9;
+  --color-brand-blue: #3270BC;
   --color-brand-blue-hover: #2B62A8;
   --color-brand-blue-dark: #1E4D8C;
   --color-brand-amber: #E8B63E;
@@ -29,6 +29,10 @@
     color: var(--color-ink);
     -webkit-font-smoothing: antialiased;
   }
+
+  button:not(:disabled), select:not(:disabled), summary { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid #3270BC; outline-offset: 2px; }
 
   h1,
   h2,

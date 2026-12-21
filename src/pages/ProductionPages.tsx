@@ -507,7 +507,7 @@ export function ProductionPlansAndMrpPage({
         const refProvenance = hasOfficialSeries ? 'REAL_PUBLIC' : hasManualRef ? 'OPERATIONAL' : 'SYNTHETIC';
         const refHelp = hasOfficialSeries
           ? 'Data produksi bulanan global resmi Toyota sebagai pembanding terpisah; tidak pernah dijumlahkan dengan order manufaktur operasional.'
-          : 'Seri produksi bulanan global dari data operasional/simulasi (input CRUD menimpa baseline awal; terpisah dari order produksi pabrik). Impor workbook resmi untuk menampilkan data publik.';
+          : 'Seri produksi bulanan global dari data operasional/simulasi (input pengguna menimpa baseline awal; terpisah dari order produksi pabrik). Impor workbook resmi untuk menampilkan data publik.';
 
         return (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -588,7 +588,7 @@ export function ProductionPlansAndMrpPage({
                 className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg flex items-center justify-between"
               >
                 <span className="font-mono font-bold text-[#0F172A]">
-                  {l.model_code} — {l.model_name} ({l.month_code})
+                  {l.model_code} · {l.model_name} ({l.month_code})
                 </span>
                 <span className="font-mono tabular-nums font-semibold text-[#1E4D8C]">
                   {formatNumber(l.planned_qty)} unit
@@ -620,7 +620,7 @@ export function ProductionPlansAndMrpPage({
                   {ws.plans.map((p: any) => (
                     <tr key={p.production_plan_id} className="hover:bg-[#F8FAFC]">
                       <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
-                        <Link to={`/app/production/plans/${p.production_plan_id}`} className="text-[#3979C9] hover:underline">
+                        <Link to={`/app/production/plans/${p.production_plan_id}`} className="text-[#3270BC] hover:underline">
                           {p.plan_number}
                         </Link>
                       </td>
@@ -785,13 +785,13 @@ export function ProductionPlansAndMrpPage({
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">{formatNumber(r.safety_stock)}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">{formatNumber(r.net_requirement)}</td>
                       <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
-                        <div className="text-[#0F172A]">{r.recommended_order_release_date || '—'}</div>
+                        <div className="text-[#0F172A]">{r.recommended_order_release_date || '-'}</div>
                         <div className="text-[10px] text-[#64748B]">
                           {r.lead_time_days != null ? `LT ${r.lead_time_days} hr · Need ${r.need_by_date}` : `Need ${r.need_by_date}`}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                        {r.eoq_suggested_qty != null ? formatNumber(r.eoq_suggested_qty) : '—'}
+                        {r.eoq_suggested_qty != null ? formatNumber(r.eoq_suggested_qty) : '-'}
                       </td>
                       <td className="py-2.5 px-3"><StatusBadge status={r.status} /></td>
                       <td className="py-2.5 px-3 text-right">
@@ -802,7 +802,7 @@ export function ProductionPlansAndMrpPage({
                             <ShoppingCart className="w-3 h-3" /> Buat PR
                           </Button>
                         ) : (
-                          <span className="text-[#64748B]">—</span>
+                          <span className="text-[#64748B]">-</span>
                         )}
                       </td>
                     </tr>
@@ -875,7 +875,7 @@ export function ProductionPlansAndMrpPage({
                       >
                         <div>
                           <div className="font-mono font-bold text-[#0F172A]">
-                            {f.factory_code} — {f.factory_name}
+                            {f.factory_code} · {f.factory_name}
                           </div>
                           <div className="text-[#64748B] mt-0.5">
                             {f.location_label} · {f.process_scope}
@@ -938,7 +938,7 @@ export function ProductionPlansAndMrpPage({
             >
               {demandPlans.map((d) => (
                 <option key={d.demand_plan_id} value={d.demand_plan_id}>
-                  {d.plan_number} — {d.plan_name} ({formatStatusLabel(d.status)})
+                  {d.plan_number} · {d.plan_name} ({formatStatusLabel(d.status)})
                 </option>
               ))}
             </select>
@@ -1020,7 +1020,7 @@ export function ProductionPlansAndMrpPage({
                 >
                   {(master?.models || []).map((m: any) => (
                     <option key={m.model_id} value={m.model_id}>
-                      {m.model_code} — {m.model_name}
+                      {m.model_code} · {m.model_name}
                     </option>
                   ))}
                 </select>
@@ -1488,7 +1488,7 @@ export function ProductionPlansAndMrpPage({
                 >
                   {(master?.parts || []).map((p: any) => (
                     <option key={p.part_id} value={p.part_id}>
-                      {p.part_code} — {p.part_name}
+                      {p.part_code} · {p.part_name}
                     </option>
                   ))}
                 </select>
@@ -1562,7 +1562,7 @@ export function ProductionPlansAndMrpPage({
                   >
                     {(master?.parts || []).map((p: any) => (
                       <option key={p.part_id} value={p.part_id}>
-                        {p.part_code} — {p.part_name}
+                        {p.part_code} · {p.part_name}
                       </option>
                     ))}
                   </select>
@@ -1735,7 +1735,7 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
       {orderDetail && (
         <Card
           title={`Detail Order · ${orderDetail.order_number}`}
-          subtitle={`${orderDetail.model_code} — ${orderDetail.model_name} · ${orderDetail.factory_name}`}
+          subtitle={`${orderDetail.model_code} · ${orderDetail.model_name} · ${orderDetail.factory_name}`}
           provenance="SYNTHETIC"
           action={<StatusBadge status={orderDetail.status} />}
         >
@@ -1747,7 +1747,7 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
               </span>
             </div>
             <div className="h-2 bg-[#E2E8F0] rounded-full overflow-hidden">
-              <div className="h-full bg-[#3979C9] rounded-full transition-all" style={{ width: `${detailProgressPct}%` }} />
+              <div className="h-full bg-[#3270BC] rounded-full transition-all" style={{ width: `${detailProgressPct}%` }} />
             </div>
           </div>
 
@@ -1782,7 +1782,7 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
                   <div key={ev.event_id || idx} className="font-mono text-[11px] text-[#334155]">
                     {formatDomainToken(ev.stage)} · +{formatNumber(ev.produced_qty)} unit ·{' '}
                     {ev.occurred_at?.slice(0, 16).replace('T', ' ')}
-                    {ev.note ? ` — ${ev.note}` : ''}
+                    {ev.note ? ` · ${ev.note}` : ''}
                   </div>
                 ))
               )}
@@ -1810,13 +1810,13 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
                 {ws.orders.map((o: any) => (
                   <tr key={o.production_order_id} className="hover:bg-[#F8FAFC]">
                     <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
-                      <Link to={`/app/production/orders/${o.production_order_id}`} className="text-[#3979C9] hover:underline">
+                      <Link to={`/app/production/orders/${o.production_order_id}`} className="text-[#3270BC] hover:underline">
                         {o.order_number}
                       </Link>
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="font-medium text-[#0F172A]">
-                        {o.model_code} — {o.model_name}
+                        {o.model_code} · {o.model_name}
                       </div>
                       <div className="text-[11px] text-[#64748B]">{o.factory_name}</div>
                     </td>
@@ -1972,8 +1972,8 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
                     </td>
                     <td className="py-2.5 px-3"><StatusBadge status={fg.status} /></td>
                     <td className="py-2.5 px-3 text-right">
-                      <Link to="/app/inventory/goods-receipts" className="text-[#3979C9] font-semibold hover:underline">
-                        Terima di Gudang →
+                      <Link to="/app/inventory/goods-receipts" className="text-[#3270BC] font-semibold hover:underline">
+                        Terima di Gudang
                       </Link>
                     </td>
                   </tr>
@@ -1996,7 +1996,7 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
             >
               {ws.plans.map((p: any) => (
                 <option key={p.production_plan_id} value={p.production_plan_id}>
-                  {p.plan_number} — {p.factory_name}
+                  {p.plan_number} · {p.factory_name}
                 </option>
               ))}
             </select>
@@ -2027,7 +2027,7 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
               >
                 {(master?.models || []).map((m: any) => (
                   <option key={m.model_id} value={m.model_id}>
-                    {m.model_code} — {m.model_name}
+                    {m.model_code} · {m.model_name}
                   </option>
                 ))}
               </select>

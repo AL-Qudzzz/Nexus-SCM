@@ -140,9 +140,11 @@ export async function saveAttachment(
       contentType: detectedMime,
       upsert: false,
     });
-    if (!error) {
-      backend = 'SUPABASE_PRIVATE';
+    // No disk fallback here: a silent local copy would leave the data outside Supabase.
+    if (error) {
+      throw new AppError(502, 'STORAGE_UPLOAD_FAILED', `Supabase Storage upload failed: ${error.message}`);
     }
+    backend = 'SUPABASE_PRIVATE';
   }
 
   if (backend === 'LOCAL_PRIVATE') {

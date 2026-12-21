@@ -208,7 +208,7 @@ export function DemandSalesPage() {
       <PageHeader
         title="Data Penjualan & Permintaan"
         provenance={pageProvenance}
-        help="Menampilkan seri historis bulanan/tahunan dari publikasi resmi maupun input CRUD operasional. Data resmi Toyota tidak dapat diubah langsung dan selalu dipisahkan secara provenance dari input pengguna."
+        help="Menampilkan seri historis bulanan/tahunan dari publikasi resmi maupun input operasional pengguna. Data resmi Toyota tidak dapat diubah langsung dan selalu dipisahkan secara provenance dari input pengguna."
         actions={
           canEditFacts && (
             <Button variant="primary" size="sm" onClick={openCreateModal}>
@@ -261,7 +261,7 @@ export function DemandSalesPage() {
             <option value="COMBINED">Gabungan (Prioritas Resmi)</option>
             <option value="OFFICIAL">Publik Resmi</option>
             <option value="OPERATIONAL">Operasional & Simulasi</option>
-            <option value="USER_INPUT">Input CRUD Pengguna</option>
+            <option value="USER_INPUT">Input Pengguna</option>
           </select>
         </div>
 
@@ -272,7 +272,7 @@ export function DemandSalesPage() {
               type="button"
               onClick={() => setPeriodGrain('MONTHLY')}
               className={`px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                periodGrain === 'MONTHLY' ? 'bg-[#3979C9] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                periodGrain === 'MONTHLY' ? 'bg-[#3270BC] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'
               }`}
             >
               Bulanan
@@ -281,7 +281,7 @@ export function DemandSalesPage() {
               type="button"
               onClick={() => setPeriodGrain('ANNUAL')}
               className={`px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                periodGrain === 'ANNUAL' ? 'bg-[#3979C9] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                periodGrain === 'ANNUAL' ? 'bg-[#3270BC] text-white' : 'bg-white text-[#475569] hover:bg-[#F8FAFC]'
               }`}
             >
               Tahunan
@@ -294,7 +294,7 @@ export function DemandSalesPage() {
         <Card
           title={`${formatDomainToken(measureGroup)} · ${formatDomainToken(regionCode)} (${formatDomainToken(periodGrain)})`}
           provenance={pageProvenance}
-          help="Rentang grafik mengikuti data terpublikasi dan entri CRUD sesuai filter sumber yang dipilih."
+          help="Rentang grafik mengikuti data terpublikasi dan entri pengguna sesuai filter sumber yang dipilih."
           className="lg:col-span-8"
         >
           {rows.length === 0 ? (
@@ -310,7 +310,7 @@ export function DemandSalesPage() {
                   <XAxis dataKey="period_code" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
                   <Tooltip formatter={(val: any) => [formatNumber(Number(val)), 'Unit']} />
-                  <Bar dataKey="value" name="Unit" fill="#3979C9" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="value" name="Unit" fill="#3270BC" radius={[3, 3, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -336,7 +336,7 @@ export function DemandSalesPage() {
                   <div className="font-semibold text-[#0F172A]">{formatDomainToken(r.regionCode)}</div>
                   <div className="text-right font-mono tabular-nums">
                     <div className="font-bold text-[#0F172A]">{formatNumber(r.value)}</div>
-                    {r.sharePct !== null && <div className="text-[11px] text-[#3979C9]">{r.sharePct}%</div>}
+                    {r.sharePct !== null && <div className="text-[11px] text-[#3270BC]">{r.sharePct}%</div>}
                   </div>
                 </div>
               ))}
@@ -347,7 +347,7 @@ export function DemandSalesPage() {
 
       <Card
         title={`Rincian Data (${rows.length})`}
-        help="Baris non-resmi (input CRUD / simulasi) dapat diubah atau dihapus langsung dan otomatis memperbarui grafik serta forecast."
+        help="Baris non-resmi (input pengguna / simulasi) dapat diubah atau dihapus langsung dan otomatis memperbarui grafik serta forecast."
       >
         {rows.length === 0 ? (
           <EmptyState title="Tidak ada baris data" />
@@ -375,20 +375,20 @@ export function DemandSalesPage() {
                         {formatNumber(row.value)}
                       </td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-[#475569]">
-                        {row.yoy_rate !== null && row.yoy_rate !== undefined ? `${row.yoy_rate}%` : '—'}
+                        {row.yoy_rate !== null && row.yoy_rate !== undefined ? `${row.yoy_rate}%` : '-'}
                       </td>
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-1.5">
                           <ProvenanceBadge status={row.is_user_input ? 'USER_INPUT' : row.data_status} />
                           {row.source_document_code && (
-                            <span className="font-mono text-[10px] text-[#94A3B8]">{row.source_document_code}</span>
+                            <span className="font-mono text-[10px] text-[#64748B]">{row.source_document_code}</span>
                           )}
                         </div>
                       </td>
                       {canEditFacts && (
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           {isOfficial ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8]">
+                            <span className="inline-flex items-center gap-1 text-[11px] text-[#64748B]">
                               <Lock className="w-3 h-3" /> Resmi
                             </span>
                           ) : (
@@ -396,7 +396,7 @@ export function DemandSalesPage() {
                               <Button size="sm" variant="secondary" onClick={() => openEditModal(row)}>
                                 <Edit3 className="w-3 h-3" /> Ubah
                               </Button>
-                              <Button size="sm" variant="ghost" onClick={() => setDeletingFact(row)}>
+                              <Button size="sm" variant="ghost" title="Hapus data" aria-label={`Hapus data ${row.period_code}`} onClick={() => setDeletingFact(row)}>
                                 <Trash2 className="w-3 h-3 text-[#B91C1C]" />
                               </Button>
                             </div>
@@ -720,7 +720,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                 <option value="AUTO">Otomatis</option>
                 <option value="COMBINED">Gabungan</option>
                 <option value="OFFICIAL">Publik Resmi</option>
-                <option value="OPERATIONAL">Operasional / CRUD</option>
+                <option value="OPERATIONAL">Operasional / Input Pengguna</option>
               </select>
             </div>
             <div>
@@ -810,11 +810,11 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                 <div className="mt-2 flex items-center gap-4 font-mono tabular-nums">
                   <span>
                     <span className="text-[#64748B]">WAPE:</span>{' '}
-                    <strong className="text-[#0F172A]">{r.wape !== null ? `${r.wape}%` : '—'}</strong>
+                    <strong className="text-[#0F172A]">{r.wape !== null ? `${r.wape}%` : '-'}</strong>
                   </span>
                   <span>
                     <span className="text-[#64748B]">Bias:</span>{' '}
-                    <strong className="text-[#0F172A]">{r.bias !== null ? `${r.bias}%` : '—'}</strong>
+                    <strong className="text-[#0F172A]">{r.bias !== null ? `${r.bias}%` : '-'}</strong>
                   </span>
                   {r.alpha != null && (
                     <span className="text-[#475569]">α={r.alpha}</span>
@@ -850,7 +850,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                   <div className="text-right">
                     <StatusBadge status={r.status} />
                     <div className="text-[11px] font-mono tabular-nums text-[#475569] mt-0.5">
-                      WAPE {r.wape !== null ? `${r.wape}%` : '—'}
+                      WAPE {r.wape !== null ? `${r.wape}%` : '-'}
                     </div>
                   </div>
                 </button>
@@ -890,7 +890,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                 <span className="inline-flex items-center gap-1">
                   <span className="text-[#64748B]">WAPE:</span>
                   <strong className="font-mono tabular-nums text-[#0F172A]">
-                    {selected.wape !== null ? `${selected.wape}%` : '—'}
+                    {selected.wape !== null ? `${selected.wape}%` : '-'}
                   </strong>
                   <InfoTooltip
                     title="WAPE"
@@ -900,7 +900,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                 <span className="inline-flex items-center gap-1">
                   <span className="text-[#64748B]">Bias:</span>
                   <strong className="font-mono tabular-nums text-[#0F172A]">
-                    {selected.bias !== null ? `${selected.bias}%` : '—'}
+                    {selected.bias !== null ? `${selected.bias}%` : '-'}
                   </strong>
                   <InfoTooltip
                     title="Bias Forecast"
@@ -918,7 +918,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                     <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
                     <Tooltip formatter={(val: any) => [formatNumber(Number(val)), 'Proyeksi']} />
                     <Legend />
-                    <Line type="monotone" dataKey="forecast_qty" name="Proyeksi unit" stroke="#3979C9" strokeWidth={2} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="forecast_qty" name="Proyeksi unit" stroke="#3270BC" strokeWidth={2} isAnimationActive={false} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
@@ -1315,7 +1315,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                   return (
                     <tr key={p.demand_plan_id} className="hover:bg-[#F8FAFC]">
                       <td className="py-2.5 px-3 font-mono font-bold">
-                        <Link to={`/app/demand/plans/${p.demand_plan_id}`} className="text-[#3979C9] hover:underline">
+                        <Link to={`/app/demand/plans/${p.demand_plan_id}`} className="text-[#3270BC] hover:underline">
                           {p.plan_number} {p.version > 1 ? `v${p.version}` : ''}
                         </Link>
                       </td>
@@ -1492,7 +1492,7 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
                 {orders.map((o) => (
                   <tr key={o.dealer_order_id} className="hover:bg-[#F8FAFC]">
                     <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
-                      <Link to={`/app/demand/dealer-orders/${o.dealer_order_id}`} className="text-[#3979C9] hover:underline">
+                      <Link to={`/app/demand/dealer-orders/${o.dealer_order_id}`} className="text-[#3270BC] hover:underline">
                         {o.order_number}
                       </Link>
                     </td>

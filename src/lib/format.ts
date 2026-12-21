@@ -361,7 +361,7 @@ export function formatStatusLabel(status: string | null | undefined): string {
 }
 
 export function formatDomainToken(token: string | null | undefined): string {
-  if (!token) return '—';
+  if (!token) return '-';
   const upper = normalizeTokenKey(token);
   if (TOKEN_LABELS[upper]) return TOKEN_LABELS[upper];
 
@@ -400,12 +400,12 @@ export function formatProvenanceDescription(status: string | null | undefined): 
 }
 
 export function formatNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '-';
   return Number(value).toLocaleString('id-ID');
 }
 
 export function formatCurrencyUsd(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '-';
   return `USD ${Number(value).toLocaleString('id-ID', { maximumFractionDigits: 2 })}`;
 }
 

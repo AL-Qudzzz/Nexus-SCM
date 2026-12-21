@@ -590,7 +590,7 @@ export function LogisticsShipmentsPage({
               {hasPermission('logistics.write') && ['DISPATCHED', 'IN_TRANSIT', 'EXCEPTION'].includes(detail.status) && (
                 <form onSubmit={handleAddTracking} className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl space-y-2.5">
                   <div className="font-semibold flex items-center gap-1.5 text-[#0F172A]">
-                    <MapPin className="w-3.5 h-3.5 text-[#3979C9]" /> Catat Titik Pelacakan
+                    <MapPin className="w-3.5 h-3.5 text-[#3270BC]" /> Catat Titik Pelacakan
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <select
@@ -743,7 +743,7 @@ export function LogisticsShipmentsPage({
                   {shipments.map((s) => (
                     <tr key={s.shipment_id} className="hover:bg-[#F8FAFC]">
                       <td className="py-2.5 px-3 font-mono font-bold">
-                        <Link to={`/app/logistics/shipments/${s.shipment_id}`} className="text-[#3979C9] hover:underline">
+                        <Link to={`/app/logistics/shipments/${s.shipment_id}`} className="text-[#3270BC] hover:underline">
                           {s.shipment_number}
                         </Link>
                       </td>
@@ -793,8 +793,8 @@ export function LogisticsShipmentsPage({
                             </Button>
                           </>
                         )}
-                        <Link to={`/app/logistics/shipments/${s.shipment_id}`} className="text-[#3979C9] font-semibold hover:underline">
-                          Lacak / POD →
+                        <Link to={`/app/logistics/shipments/${s.shipment_id}`} className="text-[#3270BC] font-semibold hover:underline">
+                          Lacak / POD
                         </Link>
                       </td>
                     </tr>
@@ -926,7 +926,7 @@ export function LogisticsShipmentsPage({
               {allocatableOrders.length === 0 && <option value="">Tidak ada pesanan dealer aktif</option>}
               {allocatableOrders.map((o) => (
                 <option key={o.dealer_order_id} value={o.dealer_order_id}>
-                  {o.order_number} — {o.dealer_name} ({formatStatusLabel(o.status)})
+                  {o.order_number} · {o.dealer_name} ({formatStatusLabel(o.status)})
                 </option>
               ))}
             </select>
@@ -953,13 +953,13 @@ export function LogisticsShipmentsPage({
                     const rem = Math.max(0, Number(l.quantity) - Number(l.fulfilled_qty || 0));
                     return (
                       <option key={l.line_id || l.model_id} value={l.model_id}>
-                        {l.model_code || l.model_id} {l.model_name ? `— ${l.model_name}` : ''} (Sisa {formatNumber(rem)} dari {formatNumber(l.quantity)})
+                        {l.model_code || l.model_id} {l.model_name ? `· ${l.model_name}` : ''} (Sisa {formatNumber(rem)} dari {formatNumber(l.quantity)})
                       </option>
                     );
                   })
                 : (master.models || []).map((m: any) => (
                     <option key={m.model_id} value={m.model_id}>
-                      {m.model_code} — {m.model_name}
+                      {m.model_code} · {m.model_name}
                     </option>
                   ))}
             </select>
@@ -975,7 +975,7 @@ export function LogisticsShipmentsPage({
               >
                 {fgWarehouses.map((w: any) => (
                   <option key={w.warehouse_id} value={w.warehouse_id}>
-                    {w.warehouse_code} — {w.warehouse_name}
+                    {w.warehouse_code} · {w.warehouse_name}
                   </option>
                 ))}
               </select>
@@ -1108,7 +1108,7 @@ export function LogisticsShipmentsPage({
               >
                 {(master.warehouses || []).map((w: any) => (
                   <option key={w.warehouse_id} value={w.warehouse_id}>
-                    {w.warehouse_code} — {w.warehouse_name}
+                    {w.warehouse_code} · {w.warehouse_name}
                   </option>
                 ))}
               </select>

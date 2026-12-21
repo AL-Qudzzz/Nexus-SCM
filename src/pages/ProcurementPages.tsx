@@ -67,6 +67,52 @@ const DEFAULT_ASSESSMENT_ITEMS = [
   { rubricCategory: 'Keberlanjutan & Kepatuhan Karbon', score: 85, finding: '' },
 ];
 
+function PublicSupplierTable({ rows }: { rows: any[] }) {
+  if (!rows.length) return <EmptyState title="Belum ada data publik pemasok" />;
+  const years = [...new Set(rows.map((r) => String(r.fiscal_year)))].sort();
+  const categories = [...new Set(rows.map((r) => String(r.category)))];
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-xs">
+        <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+          <tr>
+            <th className="py-2.5 px-3 font-semibold">Kategori pemasok</th>
+            {years.map((year) => (
+              <th key={year} className="py-2.5 px-3 font-semibold text-right">{year}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[#EEF2F6]">
+          {categories.map((category) => (
+            <tr key={category} className="hover:bg-[#F8FAFC]">
+              <th scope="row" className="py-2.5 px-3 font-medium text-[#0F172A]">{formatAggregateCategory(category)}</th>
+              {years.map((year) => {
+                const agg = rows.find((r) => String(r.fiscal_year) === year && r.category === category);
+                return (
+                  <td key={year} className="py-2.5 px-3 text-right tabular-nums font-semibold text-[#0F172A] whitespace-nowrap">
+                    {agg ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        {formatNumber(agg.supplier_count)}
+                        <InfoTooltip
+                          title={`${year} · ${formatAggregateCategory(category)}`}
+                          content={formatAggregateFootnote(agg.scope_footnote)}
+                          label={`Catatan cakupan ${year}`}
+                        />
+                      </span>
+                    ) : (
+                      '-'
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function SuppliersAndAssessmentsPage({
   detailSupplierId,
   detailAssessmentId,
@@ -432,7 +478,7 @@ export function SuppliersAndAssessmentsPage({
       </div>
 
       {kpis?.summary && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-px overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#E2E8F0] [&>*]:rounded-none [&>*]:border-0">
           <KpiCard
             label="Pemasok Aktif"
             value={formatNumber(kpis.summary.activeSuppliers)}
@@ -470,7 +516,7 @@ export function SuppliersAndAssessmentsPage({
           />
           <KpiCard
             label="OTD Pemasok"
-            value={kpis.summary.supplierOtdPct != null ? `${kpis.summary.supplierOtdPct}%` : '—'}
+            value={kpis.summary.supplierOtdPct != null ? `${kpis.summary.supplierOtdPct}%` : '-'}
             meta={`${formatNumber(kpis.summary.receivedPoSampleSize)} PO diterima`}
             help="On-Time Delivery: persentase PO yang GRN terakhirnya tidak melewati tanggal target tiba."
             provenance="SYNTHETIC"
@@ -481,7 +527,7 @@ export function SuppliersAndAssessmentsPage({
 
       {detailSupplier && (
         <Card
-          title={`Profil Pemasok · ${detailSupplier.supplier_code} — ${detailSupplier.supplier_name}`}
+          title={`Profil Pemasok · ${detailSupplier.supplier_code} · ${detailSupplier.supplier_name}`}
           subtitle={`${detailSupplier.region_name} · ${detailSupplier.category}`}
           provenance="SYNTHETIC"
           action={
@@ -557,24 +603,7 @@ export function SuppliersAndAssessmentsPage({
             help="Agregat jumlah pemasok dari laporan keberlanjutan publik; dipisahkan dari direktori operasional."
             provenance="REAL_PUBLIC"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {supData.publicAggregates.map((agg: any) => (
-                <div key={agg.aggregate_id} className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-bold text-[#3979C9]">{agg.fiscal_year}</span>
-                    <InfoTooltip
-                      title={`${agg.fiscal_year} · ${formatAggregateCategory(agg.category)}`}
-                      content={formatAggregateFootnote(agg.scope_footnote)}
-                      label={`Catatan cakupan ${agg.fiscal_year}`}
-                    />
-                  </div>
-                  <div className="text-xl font-display font-bold tabular-nums text-[#0F172A] mt-1">
-                    {formatNumber(agg.supplier_count)} Pemasok
-                  </div>
-                  <div className="text-xs font-medium text-[#475569] mt-0.5">{formatAggregateCategory(agg.category)}</div>
-                </div>
-              ))}
-            </div>
+            <PublicSupplierTable rows={supData.publicAggregates} />
           </Card>
 
           <Card title="Direktori Pemasok Aktif" provenance="SYNTHETIC">
@@ -666,7 +695,7 @@ export function SuppliersAndAssessmentsPage({
                         </div>
                         {a.notes && <div className="text-[#64748B] mt-0.5">{a.notes}</div>}
                       </div>
-                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      <div className="flex items-center gap-1.5 flex-wrap sm:shrink-0">
                         {hasPermission('procurement.write') && ['DRAFT', 'REVISION_REQUESTED'].includes(a.status) && (
                           <Button
                             size="sm"
@@ -1049,7 +1078,7 @@ export function SuppliersAndAssessmentsPage({
               >
                 {supData.suppliers.map((s: any) => (
                   <option key={s.supplier_id} value={s.supplier_id}>
-                    {s.supplier_code} — {s.supplier_name}
+                    {s.supplier_code} · {s.supplier_name}
                   </option>
                 ))}
               </select>
@@ -1067,7 +1096,7 @@ export function SuppliersAndAssessmentsPage({
             </div>
           </div>
           <div className="space-y-2">
-            <label className="block font-semibold">Rubrik Penilaian (0–100)</label>
+            <label className="block font-semibold">Rubrik Penilaian (0-100)</label>
             {assessForm.items.map((item, idx) => (
               <div key={idx} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2">
                 <div className="grid grid-cols-12 gap-2 items-center">
@@ -1142,7 +1171,7 @@ export function SuppliersAndAssessmentsPage({
               />
             </div>
             <div className="space-y-2">
-              <label className="block font-semibold">Rubrik Penilaian (0–100)</label>
+              <label className="block font-semibold">Rubrik Penilaian (0-100)</label>
               {editAssessment.items.map((item: any, idx: number) => (
                 <div key={idx} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2">
                   <div className="grid grid-cols-12 gap-2 items-center">
@@ -1667,7 +1696,7 @@ export function ProcurementOrdersPage({
                 className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg flex items-center justify-between"
               >
                 <span className="font-mono font-bold text-[#0F172A]">
-                  {l.part_code} — {l.part_name}
+                  {l.part_code} · {l.part_name}
                 </span>
                 <span className="font-mono tabular-nums text-[#475569]">
                   Jumlah {formatNumber(l.quantity)} · Dibutuhkan {l.need_by_date}
@@ -1707,7 +1736,7 @@ export function ProcurementOrdersPage({
                   {pos.map((po) => (
                     <tr key={po.po_id} className="hover:bg-[#F8FAFC]">
                       <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
-                        <Link to={`/app/procurement/purchase-orders/${po.po_id}`} className="text-[#3979C9] hover:underline">
+                        <Link to={`/app/procurement/purchase-orders/${po.po_id}`} className="text-[#3270BC] hover:underline">
                           {po.po_number}
                         </Link>
                       </td>
@@ -1809,8 +1838,8 @@ export function ProcurementOrdersPage({
                         >
                           <GitBranch className="w-3 h-3" />
                         </Button>
-                        <Link to="/app/inventory/goods-receipts" className="text-[#3979C9] hover:underline font-medium">
-                          GRN →
+                        <Link to="/app/inventory/goods-receipts" className="text-[#3270BC] hover:underline font-medium">
+                          GRN
                         </Link>
                       </td>
                     </tr>
@@ -1875,7 +1904,7 @@ export function ProcurementOrdersPage({
                   {prs.map((pr) => (
                     <tr key={pr.pr_id} className="hover:bg-[#F8FAFC]">
                       <td className="py-2.5 px-3 font-mono font-bold text-[#0F172A]">
-                        <Link to={`/app/procurement/purchase-requests/${pr.pr_id}`} className="text-[#3979C9] hover:underline">
+                        <Link to={`/app/procurement/purchase-requests/${pr.pr_id}`} className="text-[#3270BC] hover:underline">
                           {pr.pr_number}
                         </Link>
                       </td>
@@ -2028,7 +2057,7 @@ export function ProcurementOrdersPage({
                   >
                     {(master?.parts || []).map((p: any) => (
                       <option key={p.part_id} value={p.part_id}>
-                        {p.part_code} — {p.part_name}
+                        {p.part_code} · {p.part_name}
                       </option>
                     ))}
                   </select>
@@ -2290,7 +2319,7 @@ export function ProcurementOrdersPage({
               >
                 {activeSuppliers.map((s: any) => (
                   <option key={s.supplier_id} value={s.supplier_id}>
-                    {s.supplier_code} — {s.supplier_name}
+                    {s.supplier_code} · {s.supplier_name}
                   </option>
                 ))}
               </select>
@@ -2352,7 +2381,7 @@ export function ProcurementOrdersPage({
                 >
                   {(master?.parts || []).map((p: any) => (
                     <option key={p.part_id} value={p.part_id}>
-                      {p.part_code} — {p.part_name}
+                      {p.part_code} · {p.part_name}
                     </option>
                   ))}
                 </select>

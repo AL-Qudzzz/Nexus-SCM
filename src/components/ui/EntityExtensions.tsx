@@ -93,14 +93,14 @@ export function AttachmentsPanel({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-          <Paperclip className="w-3.5 h-3.5 text-[#3979C9]" />
+          <Paperclip className="w-3.5 h-3.5 text-[#3270BC]" />
           <span>
             {title} ({items.length})
           </span>
         </div>
         {canUpload && (
           <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#CBD5E1] text-[#0F172A] font-medium hover:bg-[#F1F5F9] cursor-pointer">
-            <Upload className="w-3 h-3 text-[#3979C9]" />
+            <Upload className="w-3 h-3 text-[#3270BC]" />
             <span>{busy ? 'Mengunggah...' : 'Unggah PDF / Gambar'}</span>
             <input
               type="file"
@@ -128,7 +128,7 @@ export function AttachmentsPanel({
                 <div className="font-medium text-[#0F172A] truncate">{att.file_name}</div>
                 <div className="text-[11px] text-[#64748B] font-mono tabular-nums">
                   {Math.max(1, Math.round((att.file_size_bytes || 0) / 1024))} KB ·{' '}
-                  {att.uploaded_by_name || 'Pengguna'} · {att.created_at?.slice(0, 10) || '—'}
+                  {att.uploaded_by_name || 'Pengguna'} · {att.created_at?.slice(0, 10) || '-'}
                 </div>
               </div>
               <Button size="sm" variant="secondary" onClick={() => handleDownload(att)}>
@@ -183,7 +183,7 @@ export function TraceabilityModal({
             {data.relatedLinks?.length > 0 && (
               <div className="space-y-1.5">
                 <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-                  <GitBranch className="w-3.5 h-3.5 text-[#3979C9]" /> Dokumen Terkait
+                  <GitBranch className="w-3.5 h-3.5 text-[#3270BC]" /> Dokumen Terkait
                 </div>
                 {data.relatedLinks.map((lnk: any) => (
                   <div
@@ -199,9 +199,9 @@ export function TraceabilityModal({
                       <Link
                         to={lnk.route}
                         onClick={onClose}
-                        className="text-[#3979C9] font-semibold hover:underline"
+                        className="text-[#3270BC] font-semibold hover:underline"
                       >
-                        Buka →
+                        Buka
                       </Link>
                     </div>
                   </div>
@@ -342,7 +342,7 @@ export function AccountSecurityPanel() {
 
       <form onSubmit={handleProfileSave} className="p-4 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl space-y-3">
         <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-          <UserCheck className="w-3.5 h-3.5 text-[#3979C9]" /> Detail Profil
+          <UserCheck className="w-3.5 h-3.5 text-[#3270BC]" /> Detail Profil
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -370,7 +370,7 @@ export function AccountSecurityPanel() {
 
       <form onSubmit={handleChangePassword} className="p-4 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl space-y-3">
         <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-          <KeyRound className="w-3.5 h-3.5 text-[#3979C9]" /> Ubah Kata Sandi
+          <KeyRound className="w-3.5 h-3.5 text-[#3270BC]" /> Ubah Kata Sandi
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
@@ -413,7 +413,7 @@ export function AccountSecurityPanel() {
 
       <div className="p-4 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl space-y-2.5">
         <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-          <Monitor className="w-3.5 h-3.5 text-[#3979C9]" /> Sesi Aktif ({sessions.length})
+          <Monitor className="w-3.5 h-3.5 text-[#3270BC]" /> Sesi Aktif ({sessions.length})
         </div>
         <div className="space-y-1.5 max-h-56 overflow-y-auto">
           {sessions.map((s) => (

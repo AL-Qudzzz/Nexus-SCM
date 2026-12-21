@@ -121,8 +121,8 @@ export function InfoTooltip({
             setPinned(true);
           }
         }}
-        className={`inline-flex items-center justify-center w-4 h-4 rounded-full transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#3979C9]/30 ${
-          pinned ? 'text-[#3979C9]' : 'text-[#94A3B8] hover:text-[#3979C9]'
+        className={`inline-flex items-center justify-center w-4 h-4 rounded-full transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#3270BC]/30 ${
+          pinned ? 'text-[#3270BC]' : 'text-[#64748B] hover:text-[#3270BC]'
         }`}
       >
         <IconComp className="w-3.5 h-3.5" aria-hidden="true" />
@@ -346,7 +346,7 @@ export function Card({
             </div>
             {subtitle && <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">{subtitle}</p>}
           </div>
-          {action && <div className="flex items-center gap-2 flex-wrap shrink-0">{action}</div>}
+          {action && <div className="flex items-center gap-2 flex-wrap sm:shrink-0">{action}</div>}
         </div>
       )}
       <div className="p-5">{children}</div>
@@ -407,6 +407,7 @@ export function Button({
   onClick,
   className = '',
   title,
+  'aria-label': ariaLabel,
 }: {
   children: React.ReactNode;
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'amber';
@@ -416,10 +417,11 @@ export function Button({
   onClick?: () => void;
   className?: string;
   title?: string;
+  'aria-label'?: string;
 }) {
   const sizeCls = size === 'sm' ? 'px-2.5 py-1.5 text-xs' : 'px-4 py-2 text-sm';
   const varCls: Record<string, string> = {
-    primary: 'bg-[#3979C9] text-white hover:bg-[#2B62A8] border border-transparent',
+    primary: 'bg-[#3270BC] text-white hover:bg-[#2B62A8] border border-transparent',
     amber: 'bg-[#E8B63E] text-[#0F172A] hover:bg-[#D9A52A] border border-transparent font-semibold',
     secondary: 'bg-white text-[#0F172A] border border-[#CBD5E1] hover:bg-[#F8FAFC]',
     danger: 'bg-[#B91C1C] text-white hover:bg-[#991B1B] border border-transparent',
@@ -431,6 +433,7 @@ export function Button({
       disabled={disabled}
       onClick={onClick}
       title={title}
+      aria-label={ariaLabel}
       className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${sizeCls} ${varCls[variant]} ${className}`}
     >
       {children}
@@ -467,7 +470,7 @@ export function PageHeader({
           </p>
         )}
       </div>
-      {actions && <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div>}
+      {actions && <div className="flex items-center gap-2 flex-wrap sm:shrink-0">{actions}</div>}
     </div>
   );
 }
@@ -475,7 +478,7 @@ export function PageHeader({
 export function EmptyState({ title, description }: { title: string; description?: string }) {
   return (
     <div className="py-9 px-4 text-center border border-dashed border-[#CBD5E1] rounded-xl bg-[#F8FAFC]">
-      <FileWarning className="w-6 h-6 text-[#94A3B8] mx-auto mb-2" />
+      <FileWarning className="w-6 h-6 text-[#64748B] mx-auto mb-2" />
       <p className="text-sm font-semibold text-[#0F172A]">{title}</p>
       {description && <p className="text-xs text-[#64748B] mt-1 max-w-md mx-auto">{description}</p>}
     </div>
@@ -485,7 +488,7 @@ export function EmptyState({ title, description }: { title: string; description?
 export function LoadingState({ label = 'Memuat data...' }: { label?: string }) {
   return (
     <div className="py-12 flex items-center justify-center gap-2.5 text-sm text-[#475569]">
-      <Loader2 className="w-4 h-4 animate-spin text-[#3979C9]" />
+      <Loader2 className="w-4 h-4 animate-spin text-[#3270BC]" />
       <span>{label}</span>
     </div>
   );
@@ -562,14 +565,45 @@ export function Modal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Depends on `open` only: parents pass a new onClose on every keystroke,
+  // and re-running this would pull focus out of the field being typed in.
   useEffect(() => {
     if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const focusable = () =>
+      Array.from(
+        panelRef.current?.querySelectorAll<HTMLElement>(
+          'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)'
+        ) ?? []
+      );
+    panelRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
+      if (e.key !== 'Tab') return;
+      const items = focusable();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || active === panelRef.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      previous?.focus();
+    };
+  }, [open]);
 
   if (!open) return null;
   return (
@@ -577,13 +611,18 @@ export function Modal({
       className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto focus:outline-none"
+      >
         <div className="px-5 py-3.5 border-b border-[#EEF2F6] flex items-center justify-between gap-3">
-          <h3 className="text-sm sm:text-base font-display font-semibold text-[#0F172A]">{title}</h3>
+          <h2 id={titleId} className="text-sm sm:text-base font-display font-semibold text-[#0F172A]">{title}</h2>
           <button type="button" onClick={onClose} className="text-[#64748B] hover:text-[#0F172A] p-1 cursor-pointer" aria-label="Tutup dialog">
             <X className="w-4 h-4" />
           </button>

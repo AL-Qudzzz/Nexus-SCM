@@ -100,7 +100,48 @@ export function OverviewPage() {
   if (!data) return <LoadingState label="Memuat ringkasan..." />;
 
   const liveOps = data.liveOperations || {};
-  const manualEntriesCount = (liveOps.manualSupplyFactsCount ?? 0) + (liveOps.manualBenchmarksCount ?? 0);
+  const sales = data.kpis.latestGlobalSales;
+  const production = data.kpis.latestGlobalProduction;
+  const period = (fact: any) =>
+    `${fact?.period_code ?? '-'}${fact?.yoy_rate != null ? ` · YoY ${fact.yoy_rate}%` : ''}`;
+
+  const operations = [
+    { label: 'Persetujuan menunggu', to: '/app/approvals', value: data.kpis.pendingApprovals ?? 0, alert: 'text-[#B45309]', detail: 'Menunggu keputusan' },
+    {
+      label: 'Peringatan stok',
+      to: '/app/inventory/alerts',
+      value: data.kpis.openStockAlerts ?? 0,
+      alert: 'text-[#B91C1C]',
+      detail: `Tersedia ${formatNumber(liveOps.totalInventoryAvailable ?? 0)} dari ${formatNumber(liveOps.totalInventoryOnHand ?? 0)} unit fisik`,
+    },
+    {
+      label: 'Kekurangan material tanpa PR',
+      to: '/app/production/shortages',
+      value: data.kpis.unlinkedMrpShortages ?? 0,
+      alert: 'text-[#B91C1C]',
+      detail: `PO diterima ${formatNumber(liveOps.poReceivedQty ?? 0)} dari ${formatNumber(liveOps.poOrderedQty ?? 0)}`,
+    },
+    { label: 'Pengiriman aktif', to: '/app/logistics/shipments', value: data.kpis.activeShipments ?? 0, alert: 'text-[#1E4D8C]', detail: 'Siap kirim atau dalam perjalanan' },
+  ];
+
+  const figures = [
+    { label: 'Penjualan global terbaru', value: formatNumber(sales?.value ?? 0), detail: period(sales), provenance: sales?.data_status ?? 'SYNTHETIC', help: '' },
+    { label: 'Produksi global terbaru', value: formatNumber(production?.value ?? 0), detail: period(production), provenance: production?.data_status ?? 'SYNTHETIC', help: '' },
+    {
+      label: 'Realisasi produksi',
+      value: `${liveOps.productionAttainmentPct ?? 0}%`,
+      detail: `${formatNumber(liveOps.productionCompletedQty ?? 0)} dari ${formatNumber(liveOps.productionPlannedQty ?? 0)} unit · GRN FG ${formatNumber(liveOps.fgGrnPostedQty ?? 0)}`,
+      provenance: 'LIVE_OPERATIONAL',
+      help: 'Persentase unit selesai terhadap rencana pada Order Produksi aktif, beserta total kendaraan jadi yang telah melalui GRN gudang.',
+    },
+    {
+      label: 'Pemenuhan dealer',
+      value: `${liveOps.dealerFulfillmentPct ?? 0}%`,
+      detail: `${formatNumber(liveOps.dealerOrdersFulfilledQty ?? 0)} dari ${formatNumber(liveOps.dealerOrdersTotalQty ?? 0)} unit · POD ${formatNumber(liveOps.podDeliveredQty ?? 0)}`,
+      provenance: 'LIVE_OPERATIONAL',
+      help: 'Rasio pemenuhan pesanan dealer terhadap total permintaan serta total unit diterima pada bukti terima (POD).',
+    },
+  ];
 
   return (
     <div className="space-y-6">
@@ -110,124 +151,88 @@ export function OverviewPage() {
         help="Menyatukan indikator penjualan/produksi terbaru, agregasi transaksi operasional langsung (produksi, GRN, pemenuhan dealer, pengiriman), serta antrean persetujuan dan peringatan."
       />
 
-      <section aria-labelledby="overview-market-heading" className="space-y-3">
-        <h2 id="overview-market-heading" className="text-xs uppercase tracking-wider font-semibold text-[#64748B]">
-          Pasar & Pasok
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <KpiCard
-            label="Penjualan Global Terbaru"
-            value={formatNumber(data.kpis.latestGlobalSales?.value ?? 0)}
-            meta={`${data.kpis.latestGlobalSales?.period_code ?? '—'}${data.kpis.latestGlobalSales?.yoy_rate != null ? ` · YoY ${data.kpis.latestGlobalSales.yoy_rate}%` : ''}`}
-            provenance={data.kpis.latestGlobalSales?.data_status ?? 'SYNTHETIC'}
-            tone="blue"
-          />
-          <KpiCard
-            label="Produksi Global Terbaru"
-            value={formatNumber(data.kpis.latestGlobalProduction?.value ?? 0)}
-            meta={`${data.kpis.latestGlobalProduction?.period_code ?? '—'}${data.kpis.latestGlobalProduction?.yoy_rate != null ? ` · YoY ${data.kpis.latestGlobalProduction.yoy_rate}%` : ''}`}
-            provenance={data.kpis.latestGlobalProduction?.data_status ?? 'SYNTHETIC'}
-          />
-          <KpiCard
-            label="Realisasi Produksi"
-            value={`${liveOps.productionAttainmentPct ?? 0}%`}
-            meta={`${formatNumber(liveOps.productionCompletedQty ?? 0)} / ${formatNumber(liveOps.productionPlannedQty ?? 0)} unit · GRN FG ${formatNumber(liveOps.fgGrnPostedQty ?? 0)}`}
-            help="Persentase unit selesai terhadap rencana pada Order Produksi aktif, beserta total kendaraan jadi yang telah melalui GRN gudang."
-            provenance="LIVE_OPERATIONAL"
-            tone="emerald"
-          />
-          <KpiCard
-            label="Pemenuhan Dealer"
-            value={`${liveOps.dealerFulfillmentPct ?? 0}%`}
-            meta={`${formatNumber(liveOps.dealerOrdersFulfilledQty ?? 0)} / ${formatNumber(liveOps.dealerOrdersTotalQty ?? 0)} unit · POD ${formatNumber(liveOps.podDeliveredQty ?? 0)}`}
-            help="Rasio pemenuhan pesanan dealer terhadap total permintaan serta total unit diterima pada bukti terima (POD)."
-            provenance="LIVE_OPERATIONAL"
-            tone="blue"
-          />
-        </div>
-      </section>
-
-      <section aria-labelledby="overview-ops-heading" className="space-y-3">
-        <h2 id="overview-ops-heading" className="text-xs uppercase tracking-wider font-semibold text-[#64748B]">
-          Status Operasional & Antrean
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <KpiCard
-            label="Persetujuan Menunggu"
-            value={formatNumber(data.kpis.pendingApprovals ?? 0)}
-            meta="Perlu ditinjau"
-            tone={data.kpis.pendingApprovals > 0 ? 'amber' : 'emerald'}
-          />
-          <KpiCard
-            label="Peringatan Stok"
-            value={formatNumber(data.kpis.openStockAlerts ?? 0)}
-            meta={`Tersedia ${formatNumber(liveOps.totalInventoryAvailable ?? 0)} / Fisik ${formatNumber(liveOps.totalInventoryOnHand ?? 0)}`}
-            help="Jumlah peringatan stok aktif di bawah titik pemesanan ulang (ROP) beserta saldo tersedia lintas gudang."
-            tone={data.kpis.openStockAlerts > 0 ? 'crimson' : 'emerald'}
-          />
-          <KpiCard
-            label="Kekurangan Material"
-            value={formatNumber(data.kpis.unlinkedMrpShortages ?? 0)}
-            meta={`PO diterima ${formatNumber(liveOps.poReceivedQty ?? 0)} / ${formatNumber(liveOps.poOrderedQty ?? 0)}`}
-            help="Kekurangan komponen dari perhitungan MRP yang belum ditautkan ke Permintaan Pembelian (PR)."
-            tone={data.kpis.unlinkedMrpShortages > 0 ? 'crimson' : 'emerald'}
-          />
-          <KpiCard
-            label="Pengiriman Aktif"
-            value={formatNumber(data.kpis.activeShipments ?? 0)}
-            meta={`Entri CRUD: ${formatNumber(manualEntriesCount)}`}
-            help="Pengiriman berstatus siap kirim atau dalam perjalanan, serta jumlah data penjualan & benchmark yang diinput via CRUD."
-            tone="blue"
-          />
-        </div>
-      </section>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <Card title="Perlu Ditindaklanjuti" className="lg:col-span-7">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <Card title="Perlu Ditindaklanjuti" className="lg:col-span-8">
           {data.attentionQueue.length === 0 ? (
             <EmptyState title="Tidak ada antrean mendesak" description="Belum ada persetujuan atau peringatan stok terbuka." />
           ) : (
-            <div className="divide-y divide-[#EEF2F6]">
+            <ul className="divide-y divide-[#EEF2F6] -my-2.5">
               {data.attentionQueue.map((item: any) => (
-                <div key={item.id} className="py-2.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono text-xs font-semibold text-[#0F172A]">{item.reference}</span>
-                      <StatusBadge status={item.status} />
-                    </div>
-                    <p className="text-[11px] text-[#64748B] mt-0.5">{formatDomainToken(item.type)}</p>
-                  </div>
-                  <Link to={item.targetRoute} className="text-xs font-semibold text-[#3979C9] hover:underline whitespace-nowrap">
-                    Tinjau →
+                <li key={item.id}>
+                  <Link
+                    to={item.targetRoute}
+                    className="py-2.5 flex items-center justify-between gap-3 -mx-2 px-2 rounded-md hover:bg-[#F8FAFC]"
+                  >
+                    <span className="min-w-0">
+                      <span className="block font-mono text-xs font-semibold text-[#0F172A]">{item.reference}</span>
+                      <span className="block text-[11px] text-[#64748B] mt-0.5">{formatDomainToken(item.type)}</span>
+                    </span>
+                    <StatusBadge status={item.status} />
                   </Link>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </Card>
 
-        <Card title="Aktivitas Terbaru" className="lg:col-span-5">
-          {data.recentAudit.length === 0 ? (
-            <EmptyState title="Belum ada aktivitas" />
-          ) : (
-            <div className="divide-y divide-[#EEF2F6]">
-              {data.recentAudit.map((a: any) => (
-                <div key={a.audit_id} className="py-2.5 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="font-semibold text-[#0F172A]">{formatDomainToken(a.action)}</span>
-                    <span className="text-[11px] text-[#64748B] font-mono tabular-nums shrink-0">
-                      {a.occurred_at.slice(0, 16).replace('T', ' ')}
-                    </span>
-                  </div>
-                  <div className="text-[#475569] mt-0.5 break-words">
-                    {a.actor_email} · {formatDomainToken(a.entity_type)} ({a.entity_id})
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+        <Card title="Operasional" className="lg:col-span-4">
+          <ul className="divide-y divide-[#EEF2F6] -my-2.5">
+            {operations.map((row) => (
+              <li key={row.label}>
+                <Link to={row.to} className="py-2.5 flex items-center justify-between gap-3 -mx-2 px-2 rounded-md hover:bg-[#F8FAFC]">
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-[#0F172A]">{row.label}</span>
+                    <span className="block text-[11px] text-[#64748B] mt-0.5">{row.detail}</span>
+                  </span>
+                  <span className={`text-xl font-display font-bold tabular-nums ${row.value > 0 ? row.alert : 'text-[#0F172A]'}`}>
+                    {formatNumber(row.value)}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
         </Card>
       </div>
+
+      <Card title="Pasar & Realisasi">
+        <dl className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-x-8 gap-y-5">
+          {figures.map((figure) => (
+            <div key={figure.label}>
+              <dt className="text-xs text-[#64748B] flex items-center gap-1.5">
+                <span>{figure.label}</span>
+                {figure.help && <InfoTooltip title={figure.label} content={figure.help} />}
+              </dt>
+              <dd className="mt-1 text-2xl font-display font-bold tabular-nums text-[#0F172A]">{figure.value}</dd>
+              <dd className="mt-1 text-xs text-[#64748B]">{figure.detail}</dd>
+              <dd className="mt-1">
+                <ProvenanceBadge status={figure.provenance} withTooltip />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </Card>
+
+      <Card title="Aktivitas Terbaru">
+        {data.recentAudit.length === 0 ? (
+          <EmptyState title="Belum ada aktivitas" />
+        ) : (
+          <div className="divide-y divide-[#EEF2F6]">
+            {data.recentAudit.map((a: any) => (
+              <div key={a.audit_id} className="py-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-semibold text-[#0F172A]">{formatDomainToken(a.action)}</span>
+                  <span className="text-[11px] text-[#64748B] font-mono tabular-nums shrink-0">
+                    {a.occurred_at.slice(0, 16).replace('T', ' ')}
+                  </span>
+                </div>
+                <div className="text-[#475569] mt-0.5 break-words">
+                  {a.actor_email} · {formatDomainToken(a.entity_type)} ({a.entity_id})
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
     </div>
   );
 }
@@ -310,7 +315,7 @@ export function CentralApprovalsPage() {
                         onClick={() =>
                           setTraceTarget({ entityType: a.entity_type, entityId: a.entity_id, label: a.entity_number })
                         }
-                        className="text-[11px] font-semibold text-[#3979C9] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        className="text-[11px] font-semibold text-[#3270BC] hover:underline inline-flex items-center gap-1 cursor-pointer"
                       >
                         <GitBranch className="w-3 h-3" /> Jejak
                       </button>
@@ -572,7 +577,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
     .filter(Boolean)
     .sort();
   const annualRangeLabel = annualYears.length
-    ? ` (${annualYears[0]}${annualYears.length > 1 ? `–${annualYears[annualYears.length - 1]}` : ''})`
+    ? ` (${annualYears[0]}${annualYears.length > 1 ? `-${annualYears[annualYears.length - 1]}` : ''})`
     : '';
 
   const displayedBenchmarks: any[] = benchmarkRows ?? data.allBenchmarks ?? data.oicaBenchmarks ?? [];
@@ -586,7 +591,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
     <div className="space-y-5">
       <PageHeader
         title="Laporan & Benchmark"
-        help="Menyajikan data publik Toyota, seri input operasional/CRUD, ringkasan transaksi langsung M1–M5, dan benchmark produksi otomotif global secara terpisah."
+        help="Menyajikan data publik Toyota, seri input operasional, ringkasan transaksi langsung M1–M5, dan benchmark produksi otomotif global secara terpisah."
         actions={
           hasPermission('reports.export') && (
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -637,7 +642,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
               onClick={() => setActiveTab(tab.key as any)}
               className={`px-3 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
                 activeTab === tab.key
-                  ? 'bg-[#3979C9] text-white border-[#3979C9]'
+                  ? 'bg-[#3270BC] text-white border-[#3270BC]'
                   : 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F8FAFC]'
               }`}
             >
@@ -656,7 +661,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
             >
               <option value="AUTO">Otomatis (Resmi / Operasional)</option>
               <option value="OFFICIAL">Publik Resmi</option>
-              <option value="OPERATIONAL">Operasional & CRUD</option>
+              <option value="OPERATIONAL">Operasional & Input</option>
             </select>
           </div>
         )}
@@ -670,7 +675,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
             title="Tren Bulanan"
             subtitle="18 periode terbaru"
             provenance={monthlyChartData.length ? monthlyProvenance : undefined}
-            help="Menampilkan penjualan, produksi, dan kendaraan listrik per bulan dari publikasi resmi atau input CRUD."
+            help="Menampilkan penjualan, produksi, dan kendaraan listrik per bulan dari publikasi resmi atau input pengguna."
           >
             <div className="h-72">
               {monthlyChartData.length === 0 ? (
@@ -686,7 +691,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
                     <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
                     <Tooltip formatter={(val: any) => formatNumber(Number(val))} />
                     <Legend />
-                    <Line type="monotone" dataKey="SALES" name="Penjualan Global" stroke="#3979C9" strokeWidth={2} dot={false} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="SALES" name="Penjualan Global" stroke="#3270BC" strokeWidth={2} dot={false} isAnimationActive={false} />
                     <Line type="monotone" dataKey="PRODUCTION" name="Produksi Global" stroke="#0F172A" strokeWidth={2} dot={false} isAnimationActive={false} />
                     <Line type="monotone" dataKey="ELECTRIFIED_SALES" name="Kendaraan Listrik" stroke="#15803D" strokeWidth={2} dot={false} isAnimationActive={false} />
                   </LineChart>
@@ -714,7 +719,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
                     <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCompact} />
                     <Tooltip formatter={(val: any) => formatNumber(Number(val))} />
                     <Legend />
-                    <Bar dataKey="SALES" name="Penjualan Tahunan" fill="#3979C9" isAnimationActive={false} />
+                    <Bar dataKey="SALES" name="Penjualan Tahunan" fill="#3270BC" isAnimationActive={false} />
                     <Bar dataKey="PRODUCTION" name="Produksi Tahunan" fill="#E8B63E" isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -769,7 +774,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
         <Card
           title={`Benchmark Produksi Global (${displayedBenchmarks.length})`}
           provenance={displayedBenchmarks.some((b) => b.data_status === 'INDUSTRY_CONTEXT') ? 'INDUSTRY_CONTEXT' : 'SYNTHETIC'}
-          help="Statistik produksi otomotif global sebagai pembanding pasar, tidak pernah dicampur ke total Toyota. Baris non-resmi dapat dikelola langsung via CRUD."
+          help="Statistik produksi otomotif global sebagai pembanding pasar, tidak pernah dicampur ke total Toyota. Baris non-resmi dapat dikelola langsung di tabel ini."
           action={
             <div className="flex items-center gap-2 flex-wrap">
               <select
@@ -779,7 +784,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
               >
                 <option value="ALL">Semua Sumber</option>
                 <option value="OFFICIAL">Resmi OICA</option>
-                <option value="OPERATIONAL">Input CRUD & Simulasi</option>
+                <option value="OPERATIONAL">Input Pengguna & Simulasi</option>
               </select>
               {canEditBenchmarks && (
                 <Button size="sm" variant="primary" onClick={openCreateBench}>
@@ -820,7 +825,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
                           {formatNumber(row.ytd_value)}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                          {row.variation_pct !== null && row.variation_pct !== undefined ? `${row.variation_pct}%` : '—'}
+                          {row.variation_pct !== null && row.variation_pct !== undefined ? `${row.variation_pct}%` : '-'}
                         </td>
                         <td className="py-2.5 px-3">
                           <ProvenanceBadge status={row.is_user_input ? 'USER_INPUT' : row.data_status} />
@@ -828,7 +833,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
                         {canEditBenchmarks && (
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">
                             {isOfficial ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8]">
+                              <span className="inline-flex items-center gap-1 text-[11px] text-[#64748B]">
                                 <Lock className="w-3 h-3" /> Resmi
                               </span>
                             ) : (
@@ -836,7 +841,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
                                 <Button size="sm" variant="secondary" onClick={() => openEditBench(row)}>
                                   <Edit3 className="w-3 h-3" /> Ubah
                                 </Button>
-                                <Button size="sm" variant="ghost" onClick={() => setDeletingBench(row)}>
+                                <Button size="sm" variant="ghost" title="Hapus benchmark" aria-label="Hapus benchmark" onClick={() => setDeletingBench(row)}>
                                   <Trash2 className="w-3 h-3 text-[#B91C1C]" />
                                 </Button>
                               </div>
@@ -1207,7 +1212,7 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
               to={tab.to}
               className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
                 isCurrent
-                  ? 'bg-[#3979C9] text-white border-[#3979C9]'
+                  ? 'bg-[#3270BC] text-white border-[#3270BC]'
                   : 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F8FAFC]'
               }`}
             >
@@ -1268,12 +1273,12 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                 <option value="OICA_BENCHMARK">Benchmark Industri OICA</option>
               </select>
             </div>
-            <div>
+            <div className="min-w-0 w-full sm:w-auto">
               <label className="block text-[11px] font-semibold text-[#475569] mb-1">Dokumen Sumber</label>
               <select
                 value={sourceDocumentCode}
                 onChange={(e) => setSourceDocumentCode(e.target.value)}
-                className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
+                className="w-full px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
                 required
               >
                 {(gov.sourceDocuments || [])
@@ -1379,7 +1384,7 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                     <tr key={j.job_id} className="hover:bg-[#F8FAFC]">
                       <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{j.job_id}</td>
                       <td className="py-2 px-3">{formatDomainToken(j.job_type)}</td>
-                      <td className="py-2 px-3 font-mono text-[#475569]">{j.request_ref || '—'}</td>
+                      <td className="py-2 px-3 font-mono text-[#475569]">{j.request_ref || '-'}</td>
                       <td className="py-2 px-3"><StatusBadge status={j.status} /></td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums">{j.progress_pct ?? 0}%</td>
                     </tr>
@@ -2267,7 +2272,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
                 to={tab.to}
                 className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
                   isCurrent
-                    ? 'bg-[#3979C9] text-white border-[#3979C9]'
+                    ? 'bg-[#3270BC] text-white border-[#3270BC]'
                     : 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F8FAFC]'
                 }`}
               >
@@ -2483,7 +2488,7 @@ export function AdminPage({ initialSection }: { initialSection?: string }) {
               >
                 <div className="min-w-0">
                   <div className="font-mono font-semibold text-[#0F172A] flex items-center gap-1.5">
-                    <Settings className="w-3 h-3 text-[#3979C9]" /> {ss.setting_key}
+                    <Settings className="w-3 h-3 text-[#3270BC]" /> {ss.setting_key}
                   </div>
                   <div className="text-[11px] text-[#64748B] truncate">{ss.description || 'Kunci konfigurasi sistem'}</div>
                 </div>

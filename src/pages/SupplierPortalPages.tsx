@@ -114,7 +114,7 @@ export function SupplierDashboardPage() {
         help="Portal ini terisolasi khusus untuk pesanan pembelian (PO), konfirmasi kedatangan, dan tindakan perbaikan (CAR) yang ditujukan ke akun pemasok Anda."
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-px overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#E2E8F0] [&>*]:rounded-none [&>*]:border-0">
         <KpiCard
           label="Pesanan Pembelian (PO)"
           value={formatNumber(data.purchaseOrders.length)}
@@ -138,8 +138,8 @@ export function SupplierDashboardPage() {
         <Card
           title="Pesanan Pembelian Terbaru"
           action={
-            <Link to="/supplier/purchase-orders" className="text-xs text-[#3979C9] font-semibold hover:underline">
-              Lihat semua →
+            <Link to="/supplier/purchase-orders" className="text-xs text-[#3270BC] font-semibold hover:underline">
+              Lihat semua
             </Link>
           }
         >
@@ -150,7 +150,7 @@ export function SupplierDashboardPage() {
               {data.purchaseOrders.map((po: any) => (
                 <div key={po.po_id} className="py-3 flex items-center justify-between gap-3 text-xs">
                   <div>
-                    <Link to={`/supplier/purchase-orders/${po.po_id}`} className="font-mono font-bold text-[#3979C9] hover:underline">
+                    <Link to={`/supplier/purchase-orders/${po.po_id}`} className="font-mono font-bold text-[#3270BC] hover:underline">
                       {po.po_number}
                     </Link>
                     <div className="text-[#64748B] mt-0.5 font-mono tabular-nums">
@@ -167,8 +167,8 @@ export function SupplierDashboardPage() {
         <Card
           title="Tindakan Perbaikan (CAR)"
           action={
-            <Link to="/supplier/corrective-actions" className="text-xs text-[#3979C9] font-semibold hover:underline">
-              Lihat semua →
+            <Link to="/supplier/corrective-actions" className="text-xs text-[#3270BC] font-semibold hover:underline">
+              Lihat semua
             </Link>
           }
         >
@@ -179,7 +179,7 @@ export function SupplierDashboardPage() {
               {data.correctiveActions.map((c: any) => (
                 <div key={c.action_id} className="py-3 flex items-center justify-between gap-3 text-xs">
                   <div>
-                    <Link to={`/supplier/corrective-actions/${c.action_id}`} className="font-mono font-bold text-[#3979C9] hover:underline">
+                    <Link to={`/supplier/corrective-actions/${c.action_id}`} className="font-mono font-bold text-[#3270BC] hover:underline">
                       {c.action_number}
                     </Link>
                     <div className="text-[#475569] mt-0.5">{c.title}</div>
@@ -280,7 +280,7 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
               {(selected.lines || []).map((l: any) => (
                 <div key={l.po_line_id} className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
                   <div className="font-mono font-bold text-[#0F172A]">
-                    {l.part_code} — {l.part_name}
+                    {l.part_code} · {l.part_name}
                   </div>
                   <div className="font-mono tabular-nums text-[#475569] mt-1">
                     Dipesan: {formatNumber(l.ordered_qty)} · Dikonfirmasi: {formatNumber(l.confirmed_qty)} · Diterima: {formatNumber(l.received_qty)}
@@ -305,7 +305,7 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
 
             <form onSubmit={handleConfirm} className="space-y-3 text-xs bg-[#F8FAFC] p-4 rounded-xl border border-[#E2E8F0]">
               <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-                <PackageCheck className="w-4 h-4 text-[#3979C9]" />
+                <PackageCheck className="w-4 h-4 text-[#3270BC]" />
                 <span>Kirim Konfirmasi Kedatangan</span>
                 <InfoTooltip
                   title="Aturan Konfirmasi Pemasok"
@@ -328,7 +328,7 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
                 >
                   {(selected.lines || []).map((l: any) => (
                     <option key={l.po_line_id} value={l.po_line_id}>
-                      {l.part_code} — {l.part_name} (Dipesan {formatNumber(l.ordered_qty)}, Diterima {formatNumber(l.received_qty)})
+                      {l.part_code} · {l.part_name} (Dipesan {formatNumber(l.ordered_qty)}, Diterima {formatNumber(l.received_qty)})
                     </option>
                   ))}
                 </select>
@@ -424,8 +424,8 @@ export function SupplierPurchaseOrdersPage({ poId }: { poId?: string }) {
                     </td>
                     <td className="py-2.5 px-3"><StatusBadge status={po.status} /></td>
                     <td className="py-2.5 px-3 text-right">
-                      <Link to={`/supplier/purchase-orders/${po.po_id}`} className="text-[#3979C9] font-semibold hover:underline">
-                        Konfirmasi / Detail →
+                      <Link to={`/supplier/purchase-orders/${po.po_id}`} className="text-[#3270BC] font-semibold hover:underline">
+                        Konfirmasi / Detail
                       </Link>
                     </td>
                   </tr>
@@ -480,7 +480,7 @@ export function SupplierCorrectiveActionsPage({ actionId }: { actionId?: string 
         help="Sampaikan analisis akar masalah, langkah perbaikan, dan referensi bukti untuk setiap temuan yang ditugaskan. Anda juga dapat mengunggah lampiran dokumen pendukung."
         actions={
           actionId ? (
-            <Link to="/supplier/corrective-actions" className="text-xs font-semibold text-[#3979C9] hover:underline">
+            <Link to="/supplier/corrective-actions" className="text-xs font-semibold text-[#3270BC] hover:underline">
               ← Semua Tindakan Perbaikan
             </Link>
           ) : undefined
@@ -495,7 +495,7 @@ export function SupplierCorrectiveActionsPage({ actionId }: { actionId?: string 
           {visibleCars.map((c) => (
             <Card
               key={c.action_id}
-              title={`${c.action_number} — ${c.title}`}
+              title={`${c.action_number} · ${c.title}`}
               subtitle={`Tenggat ${c.due_date} · Penilaian ${c.assessment_number}`}
               action={<StatusBadge status={c.status} />}
             >

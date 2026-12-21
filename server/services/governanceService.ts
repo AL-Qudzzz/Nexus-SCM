@@ -776,10 +776,11 @@ export async function stageAndParseWorkbook(
       contentType,
       upsert: false,
     });
-    if (!error) {
-      storedRemotely = true;
-      storageKey = relStorageKey;
+    if (error) {
+      throw new AppError(502, 'STORAGE_UPLOAD_FAILED', `Supabase Storage upload failed: ${error.message}`);
     }
+    storedRemotely = true;
+    storageKey = relStorageKey;
   }
 
   if (!storedRemotely) {

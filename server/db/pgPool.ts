@@ -39,7 +39,16 @@ export async function runPostgresMigrations(): Promise<{ applied: string[]; skip
     .filter((f) => f.endsWith('.sql'))
     .sort();
 
-  const client = await pgPool.connect();
+  const client = await pgPool.connect().catch((err: NodeJS.ErrnoException) => {
+    // Direct Supabase hosts resolve to IPv6 only, which many networks cannot use.
+    if (err.code === 'ENOENT' && /@db\.[a-z0-9]+\.supabase\.co/.test(process.env.DATABASE_URL || '')) {
+      throw new Error(
+        'Cannot resolve the direct Supabase host (IPv6 only). Set DATABASE_URL to the Session pooler string from Supabase > Connect.',
+        { cause: err }
+      );
+    }
+    throw err;
+  });
   const applied: string[] = [];
   const skipped: string[] = [];
 

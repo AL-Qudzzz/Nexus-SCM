@@ -13,6 +13,8 @@ import { nextDocNumber } from './services/helpers.ts';
 const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD || 'ScmNexusDemo!2026';
 
 async function startTestServer() {
+  // Tests must never write into the real storage bucket named in .env.
+  process.env.SUPABASE_SERVICE_ROLE_KEY = '';
   const uploadDir = path.join(os.tmpdir(), `scm-nexus-test-uploads-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   const { app, db } = await createServerApp({ useSqliteMemory: true, uploadDir });
   const server = http.createServer(app);
