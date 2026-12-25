@@ -181,12 +181,12 @@ const DATA_LAYERS = [
     note: 'Baseline modeling defaults',
   },
   {
-    category: 'Sandbox operations',
-    title: 'Simulated daily records',
+    category: 'Operations',
+    title: 'Daily operational records',
     description:
-      'Sample supplier orders, bills of material, warehouse stock balances, and carrier shipments tagged for end-to-end workflow testing.',
+      'Supplier orders, bills of material, warehouse stock balances, and carrier shipments recorded by each team.',
     surface: 'bg-[#eaf2fc]',
-    note: 'Isolated demo transactions',
+    note: 'Recorded per role',
   },
 ];
 
@@ -913,7 +913,7 @@ export function PublicLandingPage() {
               </p>
               <h2 className="logist-display mt-2 text-3xl sm:text-4xl lg:text-[44px] font-extrabold text-[#101827]">
                 Public figures kept separate from{' '}
-                <span className="text-[#3979c9]">simulated workflows.</span>
+                <span className="text-[#3979c9]">day-to-day operations.</span>
               </h2>
             </div>
             <div className="flex gap-2">
@@ -1386,7 +1386,7 @@ export function LoginPage() {
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@scmnexus.demo"
+                placeholder="nama@perusahaan.com"
                 className="w-full px-4 py-3 text-sm border border-[#dce4ef] rounded-xl bg-[#f8fafc] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3979c9]"
               />
             </div>
@@ -1523,7 +1523,7 @@ export function ForgotPasswordPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@scmnexus.demo"
+              placeholder="nama@perusahaan.com"
               className="w-full px-4 py-3 text-sm border border-[#dce4ef] rounded-xl bg-[#f8fafc] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3979c9]"
             />
             <Button type="submit" variant="primary" className="w-full rounded-full py-2.5">

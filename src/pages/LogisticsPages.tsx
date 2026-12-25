@@ -35,7 +35,7 @@ function formatCo2eDisplay(co2eKg: number | null | undefined): string {
   if (co2eKg === null || co2eKg === undefined || !Number.isFinite(Number(co2eKg))) {
     return 'Belum dihitung';
   }
-  return `${formatNumber(co2eKg)} kg CO2e (Simulasi)`;
+  return `${formatNumber(co2eKg)} kg CO2e`;
 }
 
 export function LogisticsShipmentsPage({
@@ -505,7 +505,7 @@ export function LogisticsShipmentsPage({
       {detail && (
         <Card
           title={`Kendali Pengiriman · ${detail.shipment_number}`}
-          subtitle={`${detail.model_code} (${formatNumber(detail.planned_qty)} unit) · ${detail.warehouse_code} → ${detail.dealer_name} · CO2e: ${formatCo2eDisplay(detail.co2e_kg)}`}
+          subtitle={`${detail.model_code} (${formatNumber(detail.planned_qty)} unit) · ${detail.warehouse_code} → ${detail.dealer_name} · Estimasi CO2e: ${formatCo2eDisplay(detail.co2e_kg)}`}
           action={
             <div className="flex items-center gap-2">
               <Button

@@ -393,9 +393,9 @@ export async function seedDatabase(db: DbClient, options: SeedOptions = {}): Pro
     }
 
     const suppliers = [
-      ['SUP-001', 'SUP-001', 'Aisin Precision Components Demo', 'REG_JP', 'Powertrain & Transaxle', 'Kenji Takahashi', 'supplier.a@scmnexus.demo'],
-      ['SUP-002', 'SUP-002', 'Denso Powertrain Systems Demo', 'REG_JP', 'Electrification & Sensors', 'Haruka Sato', 'supplier.b@scmnexus.demo'],
-      ['SUP-003', 'SUP-003', 'Tokai Chassis & Steel Demo', 'REG_NA', 'Chassis & Structural', 'Marcus Vance', 'tokai.demo@scmnexus.demo'],
+      ['SUP-001', 'SUP-001', 'Aisin Precision Components', 'REG_JP', 'Powertrain & Transaxle', 'Kenji Takahashi', 'supplier.a@scmnexus.demo'],
+      ['SUP-002', 'SUP-002', 'Denso Powertrain Systems', 'REG_JP', 'Electrification & Sensors', 'Haruka Sato', 'supplier.b@scmnexus.demo'],
+      ['SUP-003', 'SUP-003', 'Tokai Chassis & Steel', 'REG_NA', 'Chassis & Structural', 'Marcus Vance', 'tokai.demo@scmnexus.demo'],
     ];
     for (const s of suppliers) {
       await db.run(
@@ -596,15 +596,15 @@ export async function seedDatabase(db: DbClient, options: SeedOptions = {}): Pro
     for (const row of oicaRows) await db.run(oicaSql, ...row);
 
     const facSql = "INSERT INTO factories (factory_id, factory_code, factory_name, region_id, location_label, process_scope, status, data_status, is_synthetic) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)";
-    await db.run(facSql, 'FAC-001', 'FAC-TMC-01', 'Motomachi Assembly Plant (Demo)', 'REG_JP', 'Toyota City, Aichi, Japan', 'TNGA Hybrid & BEV Final Assembly');
-    await db.run(facSql, 'FAC-002', 'FAC-TMMK-01', 'Georgetown Assembly Plant (Demo)', 'REG_NA', 'Kentucky, USA', 'Midsize Hybrid Sedan & SUV Assembly');
-    await db.run(facSql, 'FAC-003', 'FAC-TMUK-01', 'Burnaston Assembly Plant (Demo)', 'REG_EU', 'Derbyshire, UK', 'European Compact Hybrid Assembly');
+    await db.run(facSql, 'FAC-001', 'FAC-TMC-01', 'Motomachi Assembly Plant', 'REG_JP', 'Toyota City, Aichi, Japan', 'TNGA Hybrid & BEV Final Assembly');
+    await db.run(facSql, 'FAC-002', 'FAC-TMMK-01', 'Georgetown Assembly Plant', 'REG_NA', 'Kentucky, USA', 'Midsize Hybrid Sedan & SUV Assembly');
+    await db.run(facSql, 'FAC-003', 'FAC-TMUK-01', 'Burnaston Assembly Plant', 'REG_EU', 'Derbyshire, UK', 'European Compact Hybrid Assembly');
 
     const modSql = "INSERT INTO vehicle_models_demo (model_id, model_code, model_name, variant_code, category_name, abc_class, status, data_status, is_synthetic) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)";
-    await db.run(modSql, 'MOD-001', 'RAV4-HV', 'RAV4 Hybrid AWD (Demo)', 'XA50-HV', 'SUV Hybrid', 'A');
-    await db.run(modSql, 'MOD-002', 'CAMRY-HV', 'Camry Hybrid SE (Demo)', 'XV80-HV', 'Sedan Hybrid', 'A');
-    await db.run(modSql, 'MOD-003', 'BZ4X-EV', 'bZ4X Touring BEV (Demo)', 'EA10-BEV', 'Battery EV', 'B');
-    await db.run(modSql, 'MOD-004', 'COROLLA-HV', 'Corolla Cross Hybrid (Demo)', 'XG10-HV', 'Compact SUV', 'A');
+    await db.run(modSql, 'MOD-001', 'RAV4-HV', 'RAV4 Hybrid AWD', 'XA50-HV', 'SUV Hybrid', 'A');
+    await db.run(modSql, 'MOD-002', 'CAMRY-HV', 'Camry Hybrid SE', 'XV80-HV', 'Sedan Hybrid', 'A');
+    await db.run(modSql, 'MOD-003', 'BZ4X-EV', 'bZ4X Touring BEV', 'EA10-BEV', 'Battery EV', 'B');
+    await db.run(modSql, 'MOD-004', 'COROLLA-HV', 'Corolla Cross Hybrid', 'XG10-HV', 'Compact SUV', 'A');
 
     const partSql = "INSERT INTO parts_demo (part_id, part_code, part_name, category, unit, status, data_status, is_synthetic) VALUES (?, ?, ?, ?, 'units', 'ACTIVE', 'SYNTHETIC', 1)";
     await db.run(partSql, 'PRT-001', 'PRT-BAT-HV', 'NiMH/Li-Ion Hybrid Battery Pack 1.6kWh', 'Electrification');
@@ -629,14 +629,14 @@ export async function seedDatabase(db: DbClient, options: SeedOptions = {}): Pro
     await db.run(whSql, 'WH-004', 'WH-DLR-01', 'Tokyo Central Dealer Compound', 'DEALER', 'REG_JP', 'Koto-ku, Tokyo, Japan');
 
     const dlrSql = "INSERT INTO dealers_demo (dealer_id, dealer_code, dealer_name, region_id, warehouse_id, location_label, status, data_status, is_synthetic) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)";
-    await db.run(dlrSql, 'DLR-001', 'DLR-TYO-01', 'Tokyo Mobility Flagship (Demo)', 'REG_JP', 'WH-004', 'Tokyo, Japan');
-    await db.run(dlrSql, 'DLR-002', 'DLR-NA-01', 'Midwest Mobility Group (Demo)', 'REG_NA', 'WH-003', 'Chicago, IL, USA');
-    await db.run(dlrSql, 'DLR-003', 'DLR-EU-01', 'EuroFleet Mobility GmbH (Demo)', 'REG_EU', null, 'Frankfurt, Germany');
+    await db.run(dlrSql, 'DLR-001', 'DLR-TYO-01', 'Tokyo Mobility Flagship', 'REG_JP', 'WH-004', 'Tokyo, Japan');
+    await db.run(dlrSql, 'DLR-002', 'DLR-NA-01', 'Midwest Mobility Group', 'REG_NA', 'WH-003', 'Chicago, IL, USA');
+    await db.run(dlrSql, 'DLR-003', 'DLR-EU-01', 'EuroFleet Mobility GmbH', 'REG_EU', null, 'Frankfurt, Germany');
 
     const carSql = "INSERT INTO carriers_demo (carrier_id, carrier_code, carrier_name, supported_modes, status, data_status, is_synthetic) VALUES (?, ?, ?, ?, 'ACTIVE', 'SYNTHETIC', 1)";
-    await db.run(carSql, 'CAR-001', 'CAR-TOYO-TRN', 'Toyota Transport Corp (Demo)', 'ROAD,MULTIMODAL');
-    await db.run(carSql, 'CAR-002', 'CAR-NYK-RORO', 'NYK Ro-Ro & Rail Logistics (Demo)', 'SEA,RAIL,MULTIMODAL');
-    await db.run(carSql, 'CAR-003', 'CAR-EURO-FREIGHT', 'EuroFreight Auto Hauliers (Demo)', 'ROAD,RAIL');
+    await db.run(carSql, 'CAR-001', 'CAR-TOYO-TRN', 'Toyota Transport Corp', 'ROAD,MULTIMODAL');
+    await db.run(carSql, 'CAR-002', 'CAR-NYK-RORO', 'NYK Ro-Ro & Rail Logistics', 'SEA,RAIL,MULTIMODAL');
+    await db.run(carSql, 'CAR-003', 'CAR-EURO-FREIGHT', 'EuroFreight Auto Hauliers', 'ROAD,RAIL');
 
     const paramSql = `INSERT INTO parameter_catalog (parameter_id, parameter_code, parameter_name, category, value_text, numeric_value, unit, market_scope, valid_from, valid_to, version, is_active, source_reference, limitation_note, data_status, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01', NULL, 1, 1, ?, ?, 'CASE_REFERENCE', 'USR-ADMIN', ?)`;
@@ -694,10 +694,10 @@ export async function seedDatabase(db: DbClient, options: SeedOptions = {}): Pro
       { balId: 'BAL-005', whId: 'WH-001', itemType: 'PART', itemId: 'PRT-005', itemCode: 'PRT-LIDAR-SEN', itemName: 'Safety Sense 3.0 Radar/Camera Suite', onHand: 210, reserved: 0, safety: 35, avgDaily: 9, leadDays: 10 },
       { balId: 'BAL-006', whId: 'WH-001', itemType: 'PART', itemId: 'PRT-006', itemCode: 'PRT-BEV-PACK', itemName: '71.4kWh BEV Structural Battery Pack', onHand: 12, reserved: 0, safety: 20, avgDaily: 4, leadDays: 21 },
       { balId: 'BAL-007', whId: 'WH-003', itemType: 'PART', itemId: 'PRT-001', itemCode: 'PRT-BAT-HV', itemName: 'NiMH/Li-Ion Hybrid Battery Pack 1.6kWh', onHand: 140, reserved: 0, safety: 30, avgDaily: 6, leadDays: 18 },
-      { balId: 'BAL-008', whId: 'WH-002', itemType: 'FINISHED_GOOD', itemId: 'MOD-001', itemCode: 'RAV4-HV', itemName: 'RAV4 Hybrid AWD (Demo)', onHand: 48, reserved: 10, safety: 15, avgDaily: 3, leadDays: 7 },
-      { balId: 'BAL-009', whId: 'WH-002', itemType: 'FINISHED_GOOD', itemId: 'MOD-002', itemCode: 'CAMRY-HV', itemName: 'Camry Hybrid SE (Demo)', onHand: 36, reserved: 0, safety: 12, avgDaily: 2.5, leadDays: 7 },
-      { balId: 'BAL-010', whId: 'WH-002', itemType: 'FINISHED_GOOD', itemId: 'MOD-003', itemCode: 'BZ4X-EV', itemName: 'bZ4X Touring BEV (Demo)', onHand: 14, reserved: 0, safety: 10, avgDaily: 1.5, leadDays: 10 },
-      { balId: 'BAL-011', whId: 'WH-004', itemType: 'FINISHED_GOOD', itemId: 'MOD-001', itemCode: 'RAV4-HV', itemName: 'RAV4 Hybrid AWD (Demo)', onHand: 12, reserved: 0, safety: 5, avgDaily: 1.2, leadDays: 5 },
+      { balId: 'BAL-008', whId: 'WH-002', itemType: 'FINISHED_GOOD', itemId: 'MOD-001', itemCode: 'RAV4-HV', itemName: 'RAV4 Hybrid AWD', onHand: 48, reserved: 10, safety: 15, avgDaily: 3, leadDays: 7 },
+      { balId: 'BAL-009', whId: 'WH-002', itemType: 'FINISHED_GOOD', itemId: 'MOD-002', itemCode: 'CAMRY-HV', itemName: 'Camry Hybrid SE', onHand: 36, reserved: 0, safety: 12, avgDaily: 2.5, leadDays: 7 },
+      { balId: 'BAL-010', whId: 'WH-002', itemType: 'FINISHED_GOOD', itemId: 'MOD-003', itemCode: 'BZ4X-EV', itemName: 'bZ4X Touring BEV', onHand: 14, reserved: 0, safety: 10, avgDaily: 1.5, leadDays: 10 },
+      { balId: 'BAL-011', whId: 'WH-004', itemType: 'FINISHED_GOOD', itemId: 'MOD-001', itemCode: 'RAV4-HV', itemName: 'RAV4 Hybrid AWD', onHand: 12, reserved: 0, safety: 5, avgDaily: 1.2, leadDays: 5 },
     ];
 
     for (let idx = 0; idx < openingBalances.length; idx++) {
@@ -733,7 +733,7 @@ export async function seedDatabase(db: DbClient, options: SeedOptions = {}): Pro
       const polId = `POL-${String(idx + 1).padStart(3, '0')}`;
       await db.run(
         `INSERT INTO stock_policies (policy_id, item_type, item_id, warehouse_id, safety_stock, reorder_point, lead_time_days, avg_daily_demand, demand_source_note, version, is_active, data_status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Derived from baseline monthly demand plan schedule (SYNTHETIC)', 1, 1, 'SYNTHETIC', ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Derived from baseline monthly demand plan schedule', 1, 1, 'SYNTHETIC', ?)`,
         polId,
         b.itemType,
         b.itemId,
@@ -1069,7 +1069,7 @@ async function ensureV2SeedExtensions(db: DbClient): Promise<void> {
 
     await db.run(
       `INSERT INTO dealers_demo (dealer_id, dealer_code, dealer_name, region_id, warehouse_id, location_label, status, data_status, is_synthetic)
-       VALUES ('DLR-004', 'DLR-YOK-01', 'Yokohama Harbor Mobility (Demo)', 'REG_JP', 'WH-005', 'Yokohama, Japan', 'ACTIVE', 'SYNTHETIC', 1)
+       VALUES ('DLR-004', 'DLR-YOK-01', 'Yokohama Harbor Mobility', 'REG_JP', 'WH-005', 'Yokohama, Japan', 'ACTIVE', 'SYNTHETIC', 1)
        ON CONFLICT DO NOTHING`
     );
 
@@ -1080,7 +1080,7 @@ async function ensureV2SeedExtensions(db: DbClient): Promise<void> {
         itemType: 'FINISHED_GOOD',
         itemId: 'MOD-002',
         itemCode: 'CAMRY-HV',
-        itemName: 'Camry Hybrid SE (Demo)',
+        itemName: 'Camry Hybrid SE',
         onHand: 2,
         safety: 6,
         avgDaily: 1.5,
@@ -1092,7 +1092,7 @@ async function ensureV2SeedExtensions(db: DbClient): Promise<void> {
         itemType: 'FINISHED_GOOD',
         itemId: 'MOD-002',
         itemCode: 'CAMRY-HV',
-        itemName: 'Camry Hybrid SE (Demo)',
+        itemName: 'Camry Hybrid SE',
         onHand: 18,
         safety: 4,
         avgDaily: 1.0,
@@ -1135,7 +1135,7 @@ async function ensureV2SeedExtensions(db: DbClient): Promise<void> {
         const polId = `POL-${b.balId}`;
         await db.run(
           `INSERT INTO stock_policies (policy_id, item_type, item_id, warehouse_id, safety_stock, reorder_point, lead_time_days, avg_daily_demand, demand_source_note, version, is_active, data_status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Dealer compound stock policy (SYNTHETIC)', 1, 1, 'SYNTHETIC', ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Dealer compound stock policy', 1, 1, 'SYNTHETIC', ?)
            ON CONFLICT DO NOTHING`,
           polId,
           b.itemType,

@@ -482,7 +482,6 @@ export function SuppliersAndAssessmentsPage({
           <KpiCard
             label="Pemasok Aktif"
             value={formatNumber(kpis.summary.activeSuppliers)}
-            provenance="SYNTHETIC"
             tone="blue"
           />
           <KpiCard
@@ -490,28 +489,24 @@ export function SuppliersAndAssessmentsPage({
             value={`${kpis.summary.assessmentCoveragePct}%`}
             meta={`Rata-rata ${kpis.summary.avgAssessmentScore}/100`}
             help="Persentase pemasok aktif yang memiliki penilaian berstatus Diajukan, Ditinjau, atau Selesai Ditinjau."
-            provenance="SYNTHETIC"
           />
           <KpiCard
             label="Penutupan CAR"
             value={`${kpis.summary.carClosureRatePct}%`}
             meta={`${formatNumber(kpis.summary.overdueCars)} lewat tenggat`}
             help="Persentase tindakan perbaikan (CAR) yang telah diverifikasi dan ditutup."
-            provenance="SYNTHETIC"
             tone={kpis.summary.overdueCars > 0 ? 'amber' : 'emerald'}
           />
           <KpiCard
             label="Konfirmasi PO"
             value={`${kpis.summary.poConfirmationRatePct}%`}
             help="Persentase PO terkirim yang sudah dikonfirmasi oleh pemasok."
-            provenance="SYNTHETIC"
           />
           <KpiCard
             label="Nilai PO Aktif"
             value={formatCurrencyUsd(kpis.summary.totalActivePoValue)}
             meta={`${formatNumber(kpis.summary.pricedActivePoLines)}/${formatNumber(kpis.summary.totalActivePoLines)} baris terharga`}
             help="Estimasi total komitmen PO aktif: Σ (jumlah pesan × harga satuan katalog pemasok)."
-            provenance="SYNTHETIC"
             tone="blue"
           />
           <KpiCard
@@ -519,7 +514,6 @@ export function SuppliersAndAssessmentsPage({
             value={kpis.summary.supplierOtdPct != null ? `${kpis.summary.supplierOtdPct}%` : '-'}
             meta={`${formatNumber(kpis.summary.receivedPoSampleSize)} PO diterima`}
             help="On-Time Delivery: persentase PO yang GRN terakhirnya tidak melewati tanggal target tiba."
-            provenance="SYNTHETIC"
             tone="emerald"
           />
         </div>
@@ -529,7 +523,6 @@ export function SuppliersAndAssessmentsPage({
         <Card
           title={`Profil Pemasok · ${detailSupplier.supplier_code} · ${detailSupplier.supplier_name}`}
           subtitle={`${detailSupplier.region_name} · ${detailSupplier.category}`}
-          provenance="SYNTHETIC"
           action={
             <div className="flex items-center gap-2">
               {hasPermission('procurement.write') && (
@@ -576,7 +569,6 @@ export function SuppliersAndAssessmentsPage({
         <Card
           title={`Detail Penilaian · ${selectedAssessment.assessment_number}`}
           subtitle={`${selectedAssessment.supplier_name} · Periode ${selectedAssessment.assessment_period} · Skor ${selectedAssessment.total_score}/100`}
-          provenance="SYNTHETIC"
           action={<StatusBadge status={selectedAssessment.status} />}
         >
           <div className="space-y-3 text-xs">
@@ -606,7 +598,7 @@ export function SuppliersAndAssessmentsPage({
             <PublicSupplierTable rows={supData.publicAggregates} />
           </Card>
 
-          <Card title="Direktori Pemasok Aktif" provenance="SYNTHETIC">
+          <Card title="Direktori Pemasok Aktif">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
@@ -668,7 +660,6 @@ export function SuppliersAndAssessmentsPage({
             <Card
               title="Penilaian Mutu & Keberlanjutan Pemasok"
               help="Alur status penilaian: Draf → Diajukan → Ditinjau → Selesai Ditinjau atau Perlu Revisi."
-              provenance="SYNTHETIC"
             >
               {assessments.length === 0 ? (
                 <EmptyState title="Belum ada penilaian pemasok" description="Buat penilaian rubrik untuk mengukur kinerja mutu, pengiriman, dan keberlanjutan." />
@@ -768,7 +759,7 @@ export function SuppliersAndAssessmentsPage({
           )}
 
           {(section === 'all' || section === 'corrective-actions') && (
-            <Card title="Tindakan Perbaikan (CAR)" provenance="SYNTHETIC">
+            <Card title="Tindakan Perbaikan (CAR)">
               {cars.length === 0 ? (
                 <EmptyState title="Tidak ada tindakan perbaikan" description="CAR dapat diterbitkan dari kartu penilaian pemasok." />
               ) : (
@@ -1686,7 +1677,6 @@ export function ProcurementOrdersPage({
         <Card
           title={`Permintaan Pembelian · ${selectedPr.pr_number}`}
           subtitle={`${formatDomainToken(selectedPr.source_type)} · ${selectedPr.notes || 'Tanpa catatan'}`}
-          provenance="SYNTHETIC"
           action={<StatusBadge status={selectedPr.status} />}
         >
           <div className="space-y-2 text-xs">
@@ -1708,7 +1698,7 @@ export function ProcurementOrdersPage({
       )}
 
       {(section === 'all' || section === 'orders' || section === 'receipts') && (
-        <Card title="Pesanan Pembelian (PO) & Progres Penerimaan" provenance="SYNTHETIC">
+        <Card title="Pesanan Pembelian (PO) & Progres Penerimaan">
           {pos.length === 0 ? (
             <EmptyState title="Belum ada pesanan pembelian" description="Buat PO secara langsung atau konversi dari PR yang telah disetujui." />
           ) : (
@@ -1855,7 +1845,6 @@ export function ProcurementOrdersPage({
         <Card
           title="Konfirmasi Pengiriman Pemasok"
           help="Konfirmasi pemasok memperbarui proyeksi kedatangan di MRP; penambahan stok fisik dilakukan melalui GRN gudang."
-          provenance="SYNTHETIC"
         >
           {confirmationsList.length === 0 ? (
             <EmptyState title="Belum ada konfirmasi pemasok" description="Konfirmasi dari portal pemasok akan tampil di sini." />
@@ -1885,7 +1874,7 @@ export function ProcurementOrdersPage({
       )}
 
       {(section === 'all' || section === 'requests') && (
-        <Card title="Permintaan Pembelian (PR)" provenance="SYNTHETIC">
+        <Card title="Permintaan Pembelian (PR)">
           {prs.length === 0 ? (
             <EmptyState title="Belum ada permintaan pembelian" description="Buat PR manual atau dari hasil kekurangan material MRP." />
           ) : (

@@ -11,6 +11,7 @@ import { hashPassword } from '../db/seed.ts';
 import { withTransaction } from '../db/connection.ts';
 import { extractWorkbookNotes, extractWorkbookRows } from './toyotaWorkbookParser.ts';
 import { extractOicaWorkbookRows } from './oicaWorkbookParser.ts';
+import { buildSupplyProvenanceFilter } from './demandService.ts';
 import { getAllowedApprovalEntityTypes, isGlobalScope } from './scopePolicy.ts';
 
 export async function getPublicHomeSummary(db: DbClient) {
@@ -175,12 +176,12 @@ export async function getWorkspaceOverview(db: DbClient, user: AuthUser) {
   const latestSales = await db.get(
     `SELECT period_code, value, yoy_rate, source_document_code, data_status FROM public_supply_facts
      WHERE data_status IN ('REAL_PUBLIC', 'SYNTHETIC') AND measure_group = 'SALES' AND region_code = 'GLOBAL' AND scope_label = region_code AND period_grain = 'MONTHLY'
-     ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, period_code DESC LIMIT 1`
+     ORDER BY period_code DESC, CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END LIMIT 1`
   );
   const latestProd = await db.get(
     `SELECT period_code, value, yoy_rate, source_document_code, data_status FROM public_supply_facts
      WHERE data_status IN ('REAL_PUBLIC', 'SYNTHETIC') AND measure_group = 'PRODUCTION' AND region_code = 'GLOBAL' AND scope_label = region_code AND period_grain = 'MONTHLY'
-     ORDER BY CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END, period_code DESC LIMIT 1`
+     ORDER BY period_code DESC, CASE WHEN data_status = 'REAL_PUBLIC' THEN 0 WHEN source_document_code = 'USER-INPUT' OR source_sheet = 'MANUAL_CRUD' THEN 1 ELSE 2 END LIMIT 1`
   );
 
   const allowedApprovalTypes = getAllowedApprovalEntityTypes(user);
@@ -473,6 +474,19 @@ export async function updateIndustryBenchmark(
       throw err;
     }
 
+    await db.run(
+      `INSERT INTO data_lineage (
+         lineage_id, entity_type, entity_id, source_document_id, source_document_code, source_file,
+         source_sheet_or_page, source_row_reference, source_period, data_status, is_synthetic, created_by, created_at
+       ) VALUES (?, 'INDUSTRY_BENCHMARK', ?, 'DOC-USER-INPUT-BENCHMARK', 'USER-BENCHMARK', 'operational-crud', 'MANUAL_CRUD', ?, ?, 'SYNTHETIC', 1, ?, ?)`,
+      newId('LIN'),
+      existing.benchmark_id,
+      nextRowRef,
+      nextPeriod,
+      params.actor.userId,
+      nowIso()
+    );
+
     await recordAuditLog(db, {
       actorId: params.actor.userId,
       actorEmail: params.actor.email,
@@ -564,6 +578,18 @@ export async function getExecutiveReportData(db: DbClient) {
      ORDER BY p.period_code ASC`
   );
 
+  // Merged series per period (REAL_PUBLIC > user input > baseline). OICA stays out of it.
+  const combinedSeries = (grain: 'MONTHLY' | 'ANNUAL') =>
+    db.all(
+      `SELECT p.period_code, p.measure_group, p.region_code, p.value, p.yoy_rate, p.source_document_code, p.data_status
+       FROM public_supply_facts p
+       WHERE p.period_grain = ? AND p.region_code = 'GLOBAL' AND p.scope_label = p.region_code
+         AND ${buildSupplyProvenanceFilter('p', 'COMBINED')}
+       ORDER BY p.period_code ASC`,
+      grain
+    );
+  const [combinedMonthly, combinedAnnual] = await Promise.all([combinedSeries('MONTHLY'), combinedSeries('ANNUAL')]);
+
   const oicaBenchmarks = await db.all(
     `SELECT * FROM industry_production_benchmarks WHERE data_status = 'INDUSTRY_CONTEXT' AND is_synthetic = 0 ORDER BY period_label DESC, country_or_region ASC`
   );
@@ -575,6 +601,8 @@ export async function getExecutiveReportData(db: DbClient) {
   ]);
 
   return {
+    combinedMonthly,
+    combinedAnnual,
     toyotaMonthly,
     toyotaAnnual,
     operationalMonthly,
@@ -584,7 +612,7 @@ export async function getExecutiveReportData(db: DbClient) {
     supplierAggregates,
     liveOperationalSummary,
     isolationNotice:
-      'OICA world vehicle production benchmarks (INDUSTRY_CONTEXT) are strictly isolated from Toyota public actuals (REAL_PUBLIC) and synthetic/operational entries (SYNTHETIC).',
+      'OICA world vehicle production benchmarks (INDUSTRY_CONTEXT) are strictly isolated from Toyota public actuals (REAL_PUBLIC) and operational baseline/user entries (SYNTHETIC).',
   };
 }
 
@@ -665,7 +693,7 @@ export async function buildDatasetExport(
             sourceReference: sourceRef,
             exportedBy: params.actor.email,
             exportedAt: nowIso(),
-            disclaimer: 'Public actuals (REAL_PUBLIC), OICA benchmarks (INDUSTRY_CONTEXT), and demo workflows (SYNTHETIC) remain separated.',
+            disclaimer: 'Public actuals (REAL_PUBLIC), OICA benchmarks (INDUSTRY_CONTEXT), and operational workflows (SYNTHETIC) remain separated.',
           },
           rows,
         },

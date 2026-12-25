@@ -171,7 +171,19 @@ export function DemandSalesPage() {
           method: 'POST',
           body: payload,
         });
-        setMsg({ tone: 'success', text: `Data operasional periode ${payload.periodCode} berhasil ditambahkan.` });
+        const hasOfficial = (salesData?.rows || []).some(
+          (row: any) =>
+            row.data_status === 'REAL_PUBLIC' &&
+            row.period_code === payload.periodCode &&
+            row.region_code === payload.regionCode &&
+            row.measure_group === payload.measureGroup
+        );
+        setMsg({
+          tone: 'success',
+          text: hasOfficial
+            ? `Data periode ${payload.periodCode} tersimpan. Angka resmi tetap dipakai untuk periode ini; entri Anda ada di filter Input Pengguna.`
+            : `Data periode ${payload.periodCode} berhasil ditambahkan.`,
+        });
       }
       setFactModalOpen(false);
       setEditingFact(null);
@@ -201,14 +213,12 @@ export function DemandSalesPage() {
 
   const rows: any[] = salesData.rows || [];
   const operationalActivity: any[] = salesData.operationalActivity || [];
-  const pageProvenance = salesData.dataStatus ?? 'SYNTHETIC';
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Data Penjualan & Permintaan"
-        provenance={pageProvenance}
-        help="Menampilkan seri historis bulanan/tahunan dari publikasi resmi maupun input operasional pengguna. Data resmi Toyota tidak dapat diubah langsung dan selalu dipisahkan secara provenance dari input pengguna."
+        help="Menampilkan seri historis bulanan/tahunan dari publikasi resmi maupun input operasional pengguna. Tiap periode memakai data resmi Toyota bila ada, lalu input pengguna, lalu baseline. Data resmi tidak dapat diubah langsung."
         actions={
           canEditFacts && (
             <Button variant="primary" size="sm" onClick={openCreateModal}>
@@ -258,9 +268,9 @@ export function DemandSalesPage() {
             onChange={(e) => setSourceMode(e.target.value as any)}
             className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
           >
-            <option value="COMBINED">Gabungan (Prioritas Resmi)</option>
+            <option value="COMBINED">Semua Data</option>
             <option value="OFFICIAL">Publik Resmi</option>
-            <option value="OPERATIONAL">Operasional & Simulasi</option>
+            <option value="OPERATIONAL">Operasional</option>
             <option value="USER_INPUT">Input Pengguna</option>
           </select>
         </div>
@@ -293,7 +303,7 @@ export function DemandSalesPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card
           title={`${formatDomainToken(measureGroup)} · ${formatDomainToken(regionCode)} (${formatDomainToken(periodGrain)})`}
-          provenance={pageProvenance}
+          provenance={salesData.dataStatus}
           help="Rentang grafik mengikuti data terpublikasi dan entri pengguna sesuai filter sumber yang dipilih."
           className="lg:col-span-8"
         >
@@ -321,7 +331,7 @@ export function DemandSalesPage() {
           title="Pangsa Wilayah"
           subtitle={regionalData?.latestPeriod ? `Periode ${regionalData.latestPeriod}` : undefined}
           help="Klasifikasi regional mengikuti definisi pelaporan Toyota (terdapat pembaruan batas wilayah sejak 2022)."
-          provenance={regionalData?.dataStatus ?? 'SYNTHETIC'}
+          provenance={regionalData?.dataStatus}
           className="lg:col-span-4"
         >
           {(regionalData?.regionalSummary || []).length === 0 ? (
@@ -347,7 +357,7 @@ export function DemandSalesPage() {
 
       <Card
         title={`Rincian Data (${rows.length})`}
-        help="Baris non-resmi (input pengguna / simulasi) dapat diubah atau dihapus langsung dan otomatis memperbarui grafik serta forecast."
+        help="Baris selain data resmi dapat diubah atau dihapus langsung dan otomatis memperbarui grafik serta forecast."
       >
         {rows.length === 0 ? (
           <EmptyState title="Tidak ada baris data" />
@@ -380,7 +390,7 @@ export function DemandSalesPage() {
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-1.5">
                           <ProvenanceBadge status={row.is_user_input ? 'USER_INPUT' : row.data_status} />
-                          {row.source_document_code && (
+                          {row.data_status === 'REAL_PUBLIC' && (
                             <span className="font-mono text-[10px] text-[#64748B]">{row.source_document_code}</span>
                           )}
                         </div>
@@ -415,7 +425,6 @@ export function DemandSalesPage() {
       {operationalActivity.length > 0 && (
         <Card
           title="Aktivitas Operasional Langsung"
-          provenance="LIVE_OPERATIONAL"
           help="Agregasi langsung dari penyelesaian order produksi, penerimaan kendaraan jadi (GRN FG), pemenuhan pesanan dealer, dan bukti terima (POD)."
         >
           <div className="overflow-x-auto">
@@ -597,7 +606,7 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
     method: 'SEASONAL_NAIVE',
     windowSize: 3,
     alpha: 0.3,
-    sourceMode: 'AUTO',
+    sourceMode: 'COMBINED',
   });
   const [msg, setMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [running, setRunning] = useState(false);
@@ -717,10 +726,9 @@ export function DemandForecastsPage({ detailForecastId }: { detailForecastId?: s
                 onChange={(e) => setForm({ ...form, sourceMode: e.target.value })}
                 className="px-3 py-1.5 text-xs border border-[#CBD5E1] rounded-lg bg-white"
               >
-                <option value="AUTO">Otomatis</option>
-                <option value="COMBINED">Gabungan</option>
+                <option value="COMBINED">Semua Data</option>
                 <option value="OFFICIAL">Publik Resmi</option>
-                <option value="OPERATIONAL">Operasional / Input Pengguna</option>
+                <option value="OPERATIONAL">Operasional</option>
               </select>
             </div>
             <div>
@@ -1433,7 +1441,6 @@ export function DemandPlansAndOrdersPage({ detailPlanId, detailOrderId }: { deta
         <Card
           title="Saran Pengisian Stok Dealer (TOSS)"
           help={recommendations.note || 'Bersifat saran berdasarkan stok tersedia dealer dan kelas ABC; pengajuan pesanan tetap dilakukan secara manual.'}
-          provenance="SYNTHETIC"
         >
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">

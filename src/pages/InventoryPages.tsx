@@ -302,7 +302,7 @@ export function InventoryBalancesAndLedgerPage({
       </div>
 
       {(section === 'warehouses' || section === 'overview') && warehouses.length > 0 && (
-        <Card title="Daftar Gudang" provenance="SYNTHETIC">
+        <Card title="Daftar Gudang">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             {warehouses.map((w) => (
               <div key={w.warehouse_id} className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-1">
@@ -324,7 +324,6 @@ export function InventoryBalancesAndLedgerPage({
         <Card
           title="Peringatan Ambang Stok Aktif"
           help="Peringatan Kritis muncul jika stok tersedia < Safety Stock; peringatan Stok Rendah muncul jika stok tersedia < Reorder Point (ROP)."
-          provenance="SYNTHETIC"
         >
           {activeAlerts.length === 0 ? (
             <EmptyState title="Tidak ada peringatan stok aktif" description="Seluruh saldo stok saat ini berada di atas ambang pemesanan ulang." />
@@ -407,7 +406,6 @@ export function InventoryBalancesAndLedgerPage({
         <Card
           title="Kebijakan Reorder Point (ROP) & Safety Stock"
           help="Rumus ROP = (Rata-rata Permintaan Harian × Lead Time) + Safety Stock. Perubahan kebijakan otomatis mengevaluasi ulang peringatan stok."
-          provenance="SYNTHETIC"
         >
           {(polData?.policies || []).length === 0 ? (
             <EmptyState title="Belum ada kebijakan stok" description="Tambahkan kebijakan ROP untuk memantau batas aman persediaan." />
@@ -1298,7 +1296,6 @@ export function GoodsReceiptsAndTransfersPage({
         <Card
           title="Pertukaran Stok Antar Dealer"
           help="Menyeimbangkan kendaraan jadi antar gudang dealer. Persetujuan mengikuti aturan anti self-approval (pengusul tidak dapat menyetujui usulannya sendiri)."
-          provenance="SYNTHETIC"
         >
           {swapRecs.length > 0 && (
             <div className="mb-4 space-y-2">

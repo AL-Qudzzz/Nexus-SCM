@@ -24,7 +24,7 @@ test('formats workflow, audit actions, and data-provenance labels in Bahasa Indo
   assert.equal(formatDomainToken('PO_REJECT'), 'Pesanan Pembelian (PO) ditolak');
   assert.equal(formatDomainToken('DemandPlanCreated'), 'Rencana permintaan dibuat');
   assert.equal(formatDomainToken('GoodsReceiptPosted'), 'GRN dibukukan');
-  assert.equal(formatProvenanceLabel('SYNTHETIC'), 'Data simulasi');
+  assert.equal(formatProvenanceLabel('SYNTHETIC'), 'Baseline');
   assert.equal(formatProvenanceLabel('OPERATIONAL'), 'Input operasional');
   assert.ok(formatProvenanceDescription('REAL_PUBLIC').length > 10);
   assert.equal(formatDomainToken('EXPONENTIAL_SMOOTHING'), 'Pemulusan Eksponensial');
