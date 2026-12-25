@@ -7,6 +7,7 @@ import type { AuthUser } from './authService.ts';
 import { AppError, isUniqueConstraintError, newId, nowIso, sanitizeCsvCell, sha256 } from './helpers.ts';
 import { recordAuditLog } from './workflowService.ts';
 import { enqueueBackgroundJob } from './workerService.ts';
+import { assertLocalStorageAllowed } from './storageService.ts';
 import { hashPassword } from '../db/seed.ts';
 import { withTransaction } from '../db/connection.ts';
 import { extractWorkbookNotes, extractWorkbookRows } from './toyotaWorkbookParser.ts';
@@ -812,6 +813,7 @@ export async function stageAndParseWorkbook(
   }
 
   if (!storedRemotely) {
+    assertLocalStorageAllowed();
     const baseDir = path.resolve(params.uploadDir);
     fs.mkdirSync(baseDir, { recursive: true });
     const destPath = path.resolve(baseDir, `${batchId}_${safeBase}`);

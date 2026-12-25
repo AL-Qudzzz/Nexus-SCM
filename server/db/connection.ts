@@ -1,4 +1,3 @@
-import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -16,6 +15,8 @@ export function createSqliteDatabase(dbPath: string): DbClient {
     const dir = path.dirname(path.resolve(dbPath));
     fs.mkdirSync(dir, { recursive: true });
   }
+  // Loaded on demand so the PostgreSQL runtime never depends on node:sqlite.
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const sqliteDb = new DatabaseSync(dbPath);
   sqliteDb.exec('PRAGMA foreign_keys = ON;');
   if (dbPath !== ':memory:') {

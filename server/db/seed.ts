@@ -251,6 +251,8 @@ function resolveProductionAdmin(options: SeedOptions): ProductionAdmin | null {
 }
 
 async function ensureProductionAdmin(db: DbClient, initialAdmin: ProductionAdmin | null): Promise<void> {
+  if (process.env.ALLOW_DEMO_ACCOUNTS === 'true') return;
+
   const activeAdmin = await db.get(
     `SELECT u.user_id FROM users u
      JOIN roles r ON r.role_id = u.role_id

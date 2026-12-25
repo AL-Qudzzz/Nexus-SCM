@@ -33,6 +33,8 @@ export async function enqueueBackgroundJob<T>(
     handler: (ctx: { updateProgress: (pct: number, message: string) => Promise<void> }) => Promise<T> | T;
   }
 ): Promise<{ jobId: string; status: string; progressPct: number; result?: T }> {
+  // A serverless instance can be frozen once the response is sent, so queued work would be lost.
+  const runSync = params.runSync || process.env.VERCEL === '1';
   const jobId = newId('JOB');
   const createdAt = nowIso();
   const maxAttempts = Math.max(1, Math.min(5, params.maxAttempts ?? 3));
@@ -84,7 +86,7 @@ export async function enqueueBackgroundJob<T>(
       return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (params.runSync) {
+      if (runSync) {
         await db.run(
           "UPDATE background_jobs SET status = 'FAILED', error_summary = ?, progress_message = 'Failed', completed_at = ? WHERE job_id = ?",
           msg,
@@ -118,7 +120,7 @@ export async function enqueueBackgroundJob<T>(
     }
   };
 
-  if (params.runSync) {
+  if (runSync) {
     const result = await executeAttempt(1);
     return { jobId, status: 'SUCCEEDED', progressPct: 100, result };
   }

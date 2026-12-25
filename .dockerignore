@@ -13,3 +13,4 @@ data toyota/
 coverage/
 
 graphify-out/
+.vercel/

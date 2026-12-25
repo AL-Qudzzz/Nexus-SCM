@@ -6,6 +6,12 @@ import type { AuthUser } from './authService.ts';
 import { AppError, newId, nowIso, sha256 } from './helpers.ts';
 import { recordAuditLog } from './workflowService.ts';
 
+export function assertLocalStorageAllowed(): void {
+  if (process.env.VERCEL === '1') {
+    throw new AppError(503, 'STORAGE_UNAVAILABLE', 'File upload requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on Vercel.');
+  }
+}
+
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const ALLOWED_MIME_BY_EXT: Record<string, string> = {
@@ -148,6 +154,7 @@ export async function saveAttachment(
   }
 
   if (backend === 'LOCAL_PRIVATE') {
+    assertLocalStorageAllowed();
     const rootDir = path.resolve(params.uploadDir, 'attachments');
     const destPath = path.resolve(rootDir, keyRel);
     if (!destPath.startsWith(rootDir + path.sep)) {
