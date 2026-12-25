@@ -349,7 +349,7 @@ export function createApiRouter(db: DbClient, uploadDir: string) {
   router.post(
     '/auth/demo-autofill',
     asyncHandler(async (req, res) => {
-      if (process.env.NODE_ENV === 'production') {
+      if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DEMO_AUTOFILL !== 'true') {
         throw new AppError(403, 'DEMO_AUTOFILL_DISABLED', 'Automatic demo credential fill is disabled in production.');
       }
       const emailNorm = String(req.body?.email ?? '').trim().toLowerCase();
