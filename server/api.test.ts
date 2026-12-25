@@ -15,6 +15,8 @@ const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD || 'ScmNexusDemo!2026';
 async function startTestServer() {
   // Tests must never write into the real storage bucket named in .env.
   process.env.SUPABASE_SERVICE_ROLE_KEY = '';
+  // A developer's .env may enable demo accounts, which would hide the production block under test.
+  process.env.ALLOW_DEMO_ACCOUNTS = '';
   const uploadDir = path.join(os.tmpdir(), `scm-nexus-test-uploads-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   const { app, db } = await createServerApp({ useSqliteMemory: true, uploadDir });
   const server = http.createServer(app);
@@ -88,6 +90,14 @@ test('SCM Nexus Full-Stack API, Security/RBAC, End-to-End Flow, and Ledger Recon
         body: { email: 'admin@scmnexus.demo', password: DEMO_PASSWORD },
       });
       assert.equal(prodDemoLogin.status, 401);
+
+      process.env.ALLOW_DEMO_ACCOUNTS = 'true';
+      const allowedDemoLogin = await api(baseUrl, '/auth/login', {
+        method: 'POST',
+        body: { email: 'admin@scmnexus.demo', password: DEMO_PASSWORD },
+      });
+      process.env.ALLOW_DEMO_ACCOUNTS = '';
+      assert.equal(allowedDemoLogin.status, 200);
     } finally {
       if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = previousNodeEnv;

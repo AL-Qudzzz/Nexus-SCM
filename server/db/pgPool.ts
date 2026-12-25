@@ -8,6 +8,13 @@ export function hasPostgresConfigured(): boolean {
   return Boolean((process.env.DATABASE_URL || '').trim());
 }
 
+function poolMax(): number {
+  const configured = Number(process.env.PG_POOL_MAX);
+  if (Number.isInteger(configured) && configured > 0) return configured;
+  // Every serverless instance opens its own pool against the shared Supabase pooler.
+  return process.env.VERCEL === '1' ? 2 : 10;
+}
+
 export function getPostgresPool(): Pool | null {
   const connectionString = (process.env.DATABASE_URL || '').trim();
   if (!connectionString) return null;
@@ -18,7 +25,7 @@ export function getPostgresPool(): Pool | null {
       process.env.NODE_ENV === 'production';
     pool = new Pool({
       connectionString,
-      max: 10,
+      max: poolMax(),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
       ssl: requiresSsl ? { rejectUnauthorized: false } : undefined,

@@ -41,15 +41,23 @@ export async function createServerApp(options?: {
     db = createSqliteDatabase(process.env.DB_PATH || './data/scm_nexus.db');
   }
 
-  await applyMigrations(db);
-  await seedDatabase(db, {
-    production: process.env.NODE_ENV === 'production',
-    initialAdmin: {
-      email: process.env.INITIAL_ADMIN_EMAIL,
-      password: process.env.INITIAL_ADMIN_PASSWORD,
-      displayName: process.env.INITIAL_ADMIN_NAME,
-    },
-  });
+  // An in-memory database starts empty, so it can never skip.
+  const skipStartup = (flag: string) =>
+    !options?.useSqliteMemory && (process.env[flag] || (process.env.VERCEL === '1' ? 'true' : 'false')) === 'true';
+
+  if (!skipStartup('SKIP_STARTUP_MIGRATIONS')) {
+    await applyMigrations(db);
+  }
+  if (!skipStartup('SKIP_STARTUP_SEED')) {
+    await seedDatabase(db, {
+      production: process.env.NODE_ENV === 'production',
+      initialAdmin: {
+        email: process.env.INITIAL_ADMIN_EMAIL,
+        password: process.env.INITIAL_ADMIN_PASSWORD,
+        displayName: process.env.INITIAL_ADMIN_NAME,
+      },
+    });
+  }
 
   const app = express();
   app.set('trust proxy', 1);

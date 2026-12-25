@@ -101,6 +101,44 @@ docker compose up --build
 
 ---
 
+## Deploy ke Vercel
+
+Frontend disajikan sebagai SPA statis dari `dist/`, sedangkan `/api/v1/*` dijalankan oleh satu Serverless Function ([api/index.ts](api/index.ts)). Konfigurasinya ada di [vercel.json](vercel.json). Docker tidak dipakai.
+
+### Environment Variables
+
+| Variabel | Wajib | Catatan |
+|---|---|---|
+| `DATABASE_URL` | Ya | String **Transaction pooler** (port `6543`) atau **Session pooler** (port `5432`) dari Supabase > Connect. Keduanya IPv4; host langsung `db.<ref>.supabase.co` hanya IPv6 dan tidak bisa dipakai. Untuk serverless disarankan Transaction pooler. |
+| `SUPABASE_URL` | Ya | URL proyek Supabase. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Ya | Rahasia, hanya untuk server. Tanpa ini unggah lampiran dan impor workbook ditolak (503). |
+| `SUPABASE_STORAGE_BUCKET` | Tidak | Default `scm-nexus-attachments` (bucket privat). |
+| `APP_URL` | Ya | Domain deployment, dipakai pada tautan reset password. |
+| `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_NAME` | Saat inisialisasi | Password minimal 16 karakter. Akun `@scmnexus.demo` diblokir di production, kecuali `ALLOW_DEMO_ACCOUNTS=true`. |
+| `SKIP_STARTUP_MIGRATIONS`, `SKIP_STARTUP_SEED` | Saat inisialisasi | Di Vercel default `true`, sehingga cold start tidak menjalankan migrasi dan seed. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Tidak | Email reset password. |
+| `ALLOW_DEMO_ACCOUNTS` | Tidak | `true` membuat akun demo yang sudah ACTIVE di database bisa login. Password default-nya tertulis di README ini, jadi siapa pun yang membacanya bisa masuk sebagai admin. Hapus variabel ini untuk mematikannya. |
+| `PG_POOL_MAX` | Tidak | Koneksi per instance, default `2` di Vercel. |
+
+Jangan menambahkan `NODE_ENV` di dashboard: nilai `production` saat build membuat npm melewati devDependencies. Function sudah memakai `production` secara default.
+
+### Langkah deploy
+
+1. Di Vercel pilih **Add New > Project**, lalu impor repositori ini. Biarkan pengaturan build mengikuti `vercel.json`.
+2. Isi Environment Variables di atas. Untuk deploy pertama tambahkan `SKIP_STARTUP_MIGRATIONS=false` dan `SKIP_STARTUP_SEED=false`.
+3. Klik **Deploy**, buka `https://<domain>/api/v1/health`, lalu login dengan akun admin awal.
+4. Hapus kedua variabel `SKIP_STARTUP_*` dan akun admin awal dari dashboard, lalu **Redeploy**.
+
+Ulangi langkah 2 dan 4 untuk `SKIP_STARTUP_MIGRATIONS` setiap kali ada file migrasi baru.
+
+### Keterbatasan serverless
+
+- Request dan response function dibatasi sekitar **4,5 MB**. Lampiran (batas aplikasi 10 MB) dan workbook (15 MB) yang lebih besar dari itu ditolak Vercel dengan `413`.
+- Job latar selalu dijalankan sinkron di dalam request (batas `maxDuration` 60 detik).
+- Pembatas percobaan yang disimpan di memori berlaku per instance, bukan global.
+
+---
+
 ## Konfigurasi Lingkungan
 
 Prioritas pembacaan variabel: **Process Env → `.env.local` → `.env`**. Jangan pernah commit secret ke Git. Lihat `.env.example` sebagai template.

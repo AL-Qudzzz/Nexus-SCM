@@ -220,7 +220,9 @@ export async function loginUser(
     emailNorm
   );
 
-  const isProductionDemoAccount = process.env.NODE_ENV === 'production' && emailNorm.endsWith('@scmnexus.demo');
+  const isProductionDemoAccount = process.env.NODE_ENV === 'production' &&
+    process.env.ALLOW_DEMO_ACCOUNTS !== 'true' &&
+    emailNorm.endsWith('@scmnexus.demo');
   const passwordValid = userRow && !isProductionDemoAccount ? verifyPassword(params.password, userRow.password_hash) : false;
 
   if (!userRow || !passwordValid || userRow.status !== 'ACTIVE' || Number(userRow.role_active) !== 1) {
