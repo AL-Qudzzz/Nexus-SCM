@@ -11,3 +11,5 @@ data toyota/
 *.db-shm
 *.db-wal
 coverage/
+
+graphify-out/

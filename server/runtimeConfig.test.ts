@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { loadEnvironment } from './envConfig.ts';
+import { loadEnvironment } from './config/env.ts';
 import { createServerApp } from '../server.ts';
 
 test('local environment overrides base file while process environment stays authoritative', () => {

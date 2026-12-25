@@ -49,7 +49,7 @@ const STAGES: StageSpec[] = [
     title: 'Demand & Sales Planning',
     shortSummary: 'Align market history, baseline forecasts, and production release timing.',
     cardTone: 'blue',
-    imagePath: '/src/assets/images/card_m1_demand_3d_1796212401705.jpg',
+    imagePath: '/src/assets/images/module-demand.jpg',
     imageBg: 'bg-[#e7f0ff]',
     summary:
       'Keeps annual and monthly sales history separate, generates reproducible baseline forecasts, reconciles dealer orders, and locks commercial plans until sales planners approve release.',
@@ -71,7 +71,7 @@ const STAGES: StageSpec[] = [
     title: 'Supplier & Procurement',
     shortSummary: 'Manage purchase requests, supplier orders, and delivery dates in one portal.',
     cardTone: 'blue',
-    imagePath: '/src/assets/images/card_m2_procurement_3d_1796212402358.jpg',
+    imagePath: '/src/assets/images/module-procurement.jpg',
     imageBg: 'bg-[#e9f1ff]',
     summary:
       'Connects Tier-1 supplier profiles with purchase requisitions, order dispatches, corrective actions, and an isolated supplier portal for confirming expected arrival dates.',
@@ -93,7 +93,7 @@ const STAGES: StageSpec[] = [
     title: 'Production & MRP',
     shortSummary: 'Check plant capacity, explode bills of material, and schedule shop orders.',
     cardTone: 'blue',
-    imagePath: '/src/assets/images/card_m3_production_3d_1796212402356.jpg',
+    imagePath: '/src/assets/images/module-production.jpg',
     imageBg: 'bg-[#edf3ff]',
     summary:
       'Validates plant capacity scenarios, explodes active bill-of-material revisions, nets component availability through background jobs, and issues floor manufacturing orders.',
@@ -115,7 +115,7 @@ const STAGES: StageSpec[] = [
     title: 'Inventory & Warehouse',
     shortSummary: 'Track on-hand balances, goods receipts, and warehouse transfers accurately.',
     cardTone: 'amber',
-    imagePath: '/src/assets/images/card_m4_inventory_3d_1796212402896.jpg',
+    imagePath: '/src/assets/images/module-inventory.jpg',
     imageBg: 'bg-[#faf2e1]',
     summary:
       'Tracks multi-warehouse stock states across on-hand, reserved, quarantined, and in-transit balances with an immutable movement ledger and safety stock alerts.',
@@ -137,7 +137,7 @@ const STAGES: StageSpec[] = [
     title: 'Logistics & Fulfillment',
     shortSummary: 'Reserve finished vehicles, dispatch carriers, and confirm proof of delivery.',
     cardTone: 'amber',
-    imagePath: '/src/assets/images/card_m5_logistics_3d_1796212403667.jpg',
+    imagePath: '/src/assets/images/module-logistics.jpg',
     imageBg: 'bg-[#faf2e1]',
     summary:
       'Allocates finished vehicles to approved dealer orders, dispatches carrier shipments, records ordered transit milestones, and reconciles final delivery quantities.',
@@ -284,7 +284,7 @@ function HeroArtIllustration({
 
       <div className="relative w-full aspect-[4/3] rounded-[34px] overflow-hidden bg-[#e1edfc] border border-[#dce4ef] logist-shadow-soft">
         <ImageWithFallback
-          src="/src/assets/images/hero_scm_3d_1796212401307.jpg"
+          src="/src/assets/images/hero-scm.jpg"
           alt="3D isometric automotive supply chain network with cargo truck, shipping containers, and delivery route"
           className="w-full h-full object-cover"
         />
@@ -1344,7 +1344,7 @@ export function LoginPage() {
           <div className="bg-white border border-[#dce4ef] rounded-[28px] p-6 logist-shadow-soft space-y-5">
             <div className="aspect-[4/3] rounded-2xl bg-[#faf2e1] overflow-hidden">
               <ImageWithFallback
-                src="/src/assets/images/card_m4_inventory_3d_1796212402896.jpg"
+                src="/src/assets/images/module-inventory.jpg"
                 alt="3D warehouse inventory storage crates and pallet artwork"
                 className="w-full h-full object-cover"
               />
