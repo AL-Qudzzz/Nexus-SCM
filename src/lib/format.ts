@@ -70,6 +70,8 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const TOKEN_LABELS: Record<string, string> = {
+  SYNTHETIC: 'Baseline',
+  SYNTHETIC_DEMO: 'Data baseline',
   // Regions
   GLOBAL: 'Global',
   JAPAN: 'Jepang',
@@ -325,10 +327,13 @@ const COMPOSITE_ACTION_SUFFIXES: Record<string, string> = {
   RESERVED: 'direservasi',
 };
 
+// Sources that get a header hint; everyday operational data carries no label.
+export const HINTED_SOURCES = ['REAL_PUBLIC', 'INDUSTRY_CONTEXT', 'CASE_REFERENCE'];
+
 const PROVENANCE_LABELS: Record<string, string> = {
   REAL_PUBLIC: 'Data publik',
   CASE_REFERENCE: 'Referensi kasus',
-  SYNTHETIC: 'Data simulasi',
+  SYNTHETIC: 'Baseline',
   INDUSTRY_CONTEXT: 'Benchmark industri',
   OPERATIONAL: 'Input operasional',
   USER_INPUT: 'Input pengguna',
@@ -338,7 +343,7 @@ const PROVENANCE_LABELS: Record<string, string> = {
 const PROVENANCE_DESCRIPTIONS: Record<string, string> = {
   REAL_PUBLIC: 'Angka resmi dari publikasi terbuka Toyota (impor workbook terverifikasi).',
   CASE_REFERENCE: 'Parameter acuan studi kasus logistik dan transportasi.',
-  SYNTHETIC: 'Data awal / simulasi untuk pengujian alur kerja end-to-end.',
+  SYNTHETIC: 'Data awal yang disiapkan sistem, bukan publikasi resmi.',
   INDUSTRY_CONTEXT: 'Statistik produksi otomotif global (OICA) sebagai pembanding, terpisah dari total perusahaan.',
   OPERATIONAL: 'Data yang dicatat atau diubah langsung melalui transaksi dan CRUD aplikasi.',
   USER_INPUT: 'Data yang ditambahkan atau diubah langsung oleh pengguna di aplikasi.',

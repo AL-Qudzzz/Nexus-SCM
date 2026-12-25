@@ -5,6 +5,7 @@ import {
   formatProvenanceDescription,
   formatProvenanceLabel,
   formatStatusLabel,
+  HINTED_SOURCES,
 } from '../../lib/format.ts';
 
 export type ProvenanceType =
@@ -164,7 +165,7 @@ export function ProvenanceBadge({
   const toneMap: Record<string, string> = {
     REAL_PUBLIC: 'text-[#1E4D8C]',
     CASE_REFERENCE: 'text-[#4338CA]',
-    SYNTHETIC: 'text-[#92400E]',
+    SYNTHETIC: 'text-[#475569]',
     INDUSTRY_CONTEXT: 'text-[#475569]',
     OPERATIONAL: 'text-[#15803D]',
     USER_INPUT: 'text-[#15803D]',
@@ -185,34 +186,16 @@ export function ProvenanceBadge({
   );
 }
 
-export function ProvenanceTag({
-  status,
-  description,
-}: {
-  status: ProvenanceType;
-  description?: string;
-}) {
-  const upper = (status || '').toUpperCase();
-  const pillMap: Record<string, string> = {
-    REAL_PUBLIC: 'bg-[#EFF6FF] text-[#1E4D8C] border-[#BFDBFE]',
-    CASE_REFERENCE: 'bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE]',
-    SYNTHETIC: 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]',
-    INDUSTRY_CONTEXT: 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]',
-    OPERATIONAL: 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]',
-    USER_INPUT: 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]',
-    LIVE_OPERATIONAL: 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]',
-  };
+/** Quiet header marker for official and reference sources; renders nothing otherwise. */
+export function SourceHint({ status }: { status?: ProvenanceType }) {
+  if (!status || !HINTED_SOURCES.includes(status.toUpperCase())) return null;
   const label = formatProvenanceLabel(status);
   return (
-    <span
-      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
-        pillMap[upper] || 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0]'
-      }`}
-    >
+    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B]">
       <span>{label}</span>
       <InfoTooltip
         title={label}
-        content={description || formatProvenanceDescription(status)}
+        content={formatProvenanceDescription(status)}
         label={`Penjelasan ${label}`}
       />
     </span>
@@ -337,12 +320,7 @@ export function Card({
                 </h3>
               )}
               {help && <InfoTooltip title={helpTitle || title} content={help} />}
-              {provenance && (
-                <>
-                  <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-                  <ProvenanceBadge status={provenance} withTooltip />
-                </>
-              )}
+              <SourceHint status={provenance} />
             </div>
             {subtitle && <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">{subtitle}</p>}
           </div>
@@ -390,8 +368,7 @@ export function KpiCard({
       {(meta || provenance) && (
         <p className="text-xs text-[#64748B] mt-1.5 flex items-center gap-1.5 flex-wrap">
           {meta && <span>{meta}</span>}
-          {meta && provenance && <span aria-hidden="true">·</span>}
-          {provenance && <ProvenanceBadge status={provenance} withTooltip />}
+          <SourceHint status={provenance} />
         </p>
       )}
     </div>
@@ -462,7 +439,7 @@ export function PageHeader({
             {title}
           </h1>
           {help && <InfoTooltip title={title} content={help} />}
-          {provenance && <ProvenanceTag status={provenance} />}
+          <SourceHint status={provenance} />
         </div>
         {subtitle && (
           <p className="text-xs text-[#64748B] mt-1 leading-relaxed">

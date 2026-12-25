@@ -576,7 +576,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span>Info data</span>
             <InfoTooltip
               title="Pemisahan Asal Data"
-              content="Data publik Toyota, benchmark industri OICA, input operasional pengguna, dan transaksi simulasi dicatat dengan tag asal data terpisah."
+              content="Data publik Toyota, benchmark industri OICA, data operasional, dan input pengguna disimpan dengan asal data terpisah. Rinciannya ada di Tata Kelola."
               placement="bottom"
             />
           </span>

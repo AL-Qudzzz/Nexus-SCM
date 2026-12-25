@@ -44,6 +44,7 @@ import {
   Modal,
   PageHeader,
   ProvenanceBadge,
+  SourceHint,
   StatusBadge,
 } from '../components/ui/Primitives.tsx';
 import { ConfirmModal, TraceabilityModal } from '../components/ui/EntityExtensions.tsx';
@@ -125,20 +126,18 @@ export function OverviewPage() {
   ];
 
   const figures = [
-    { label: 'Penjualan global terbaru', value: formatNumber(sales?.value ?? 0), detail: period(sales), provenance: sales?.data_status ?? 'SYNTHETIC', help: '' },
-    { label: 'Produksi global terbaru', value: formatNumber(production?.value ?? 0), detail: period(production), provenance: production?.data_status ?? 'SYNTHETIC', help: '' },
+    { label: 'Penjualan global terbaru', value: formatNumber(sales?.value ?? 0), detail: period(sales), provenance: sales?.data_status, help: '' },
+    { label: 'Produksi global terbaru', value: formatNumber(production?.value ?? 0), detail: period(production), provenance: production?.data_status, help: '' },
     {
       label: 'Realisasi produksi',
       value: `${liveOps.productionAttainmentPct ?? 0}%`,
       detail: `${formatNumber(liveOps.productionCompletedQty ?? 0)} dari ${formatNumber(liveOps.productionPlannedQty ?? 0)} unit · GRN FG ${formatNumber(liveOps.fgGrnPostedQty ?? 0)}`,
-      provenance: 'LIVE_OPERATIONAL',
       help: 'Persentase unit selesai terhadap rencana pada Order Produksi aktif, beserta total kendaraan jadi yang telah melalui GRN gudang.',
     },
     {
       label: 'Pemenuhan dealer',
       value: `${liveOps.dealerFulfillmentPct ?? 0}%`,
       detail: `${formatNumber(liveOps.dealerOrdersFulfilledQty ?? 0)} dari ${formatNumber(liveOps.dealerOrdersTotalQty ?? 0)} unit · POD ${formatNumber(liveOps.podDeliveredQty ?? 0)}`,
-      provenance: 'LIVE_OPERATIONAL',
       help: 'Rasio pemenuhan pesanan dealer terhadap total permintaan serta total unit diterima pada bukti terima (POD).',
     },
   ];
@@ -203,9 +202,9 @@ export function OverviewPage() {
                 {figure.help && <InfoTooltip title={figure.label} content={figure.help} />}
               </dt>
               <dd className="mt-1 text-2xl font-display font-bold tabular-nums text-[#0F172A]">{figure.value}</dd>
-              <dd className="mt-1 text-xs text-[#64748B]">{figure.detail}</dd>
-              <dd className="mt-1">
-                <ProvenanceBadge status={figure.provenance} withTooltip />
+              <dd className="mt-1 text-xs text-[#64748B] flex items-center gap-1.5 flex-wrap">
+                <span>{figure.detail}</span>
+                <SourceHint status={figure.provenance} />
               </dd>
             </div>
           ))}
@@ -396,7 +395,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
   const [activeTab, setActiveTab] = useState<'all' | 'demand' | 'operations' | 'industry-benchmark'>(() =>
     mapReportTab(initialSection)
   );
-  const [seriesSource, setSeriesSource] = useState<'AUTO' | 'OFFICIAL' | 'OPERATIONAL'>('AUTO');
+  const [seriesSource, setSeriesSource] = useState<'COMBINED' | 'OFFICIAL' | 'OPERATIONAL'>('COMBINED');
   const [benchmarkFilter, setBenchmarkFilter] = useState<'ALL' | 'OFFICIAL' | 'OPERATIONAL'>('ALL');
   const [data, setData] = useState<any>(null);
   const [benchmarkRows, setBenchmarkRows] = useState<any[] | null>(null);
@@ -533,29 +532,23 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
   }
   if (!data) return <LoadingState label="Memuat laporan..." />;
 
-  const hasOfficialMonthly = (data.toyotaMonthly || []).length > 0;
-  const hasOfficialAnnual = (data.toyotaAnnual || []).length > 0;
-  const chosenMonthlyRaw =
-    seriesSource === 'OFFICIAL'
-      ? data.toyotaMonthly || []
+  const chosenMonthlyRaw: any[] =
+    (seriesSource === 'OFFICIAL'
+      ? data.toyotaMonthly
       : seriesSource === 'OPERATIONAL'
-        ? data.operationalMonthly || []
-        : hasOfficialMonthly
-          ? data.toyotaMonthly
-          : data.operationalMonthly || [];
-  const chosenAnnualRaw =
-    seriesSource === 'OFFICIAL'
-      ? data.toyotaAnnual || []
+        ? data.operationalMonthly
+        : data.combinedMonthly) || [];
+  const chosenAnnualRaw: any[] =
+    (seriesSource === 'OFFICIAL'
+      ? data.toyotaAnnual
       : seriesSource === 'OPERATIONAL'
-        ? data.operationalAnnual || []
-        : hasOfficialAnnual
-          ? data.toyotaAnnual
-          : data.operationalAnnual || [];
+        ? data.operationalAnnual
+        : data.combinedAnnual) || [];
 
-  const monthlyProvenance =
-    seriesSource === 'OFFICIAL' || (seriesSource === 'AUTO' && hasOfficialMonthly) ? 'REAL_PUBLIC' : 'OPERATIONAL';
-  const annualProvenance =
-    seriesSource === 'OFFICIAL' || (seriesSource === 'AUTO' && hasOfficialAnnual) ? 'REAL_PUBLIC' : 'OPERATIONAL';
+  const officialOnly = (list: any[]) =>
+    list.length > 0 && list.every((row) => row.data_status === 'REAL_PUBLIC') ? 'REAL_PUBLIC' : undefined;
+  const monthlyProvenance = officialOnly(chosenMonthlyRaw);
+  const annualProvenance = officialOnly(chosenAnnualRaw);
 
   const monthlyMap = new Map<string, any>();
   for (const row of chosenMonthlyRaw) {
@@ -591,7 +584,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
     <div className="space-y-5">
       <PageHeader
         title="Laporan & Benchmark"
-        help="Menyajikan data publik Toyota, seri input operasional, ringkasan transaksi langsung M1–M5, dan benchmark produksi otomotif global secara terpisah."
+        help="Menyajikan data publik Toyota, data operasional, ringkasan transaksi langsung M1–M5, dan benchmark produksi otomotif global secara terpisah."
         actions={
           hasPermission('reports.export') && (
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -659,9 +652,9 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
               onChange={(e) => setSeriesSource(e.target.value as any)}
               className="px-2.5 py-1 border border-[#CBD5E1] rounded-lg bg-white text-xs"
             >
-              <option value="AUTO">Otomatis (Resmi / Operasional)</option>
+              <option value="COMBINED">Semua Data</option>
               <option value="OFFICIAL">Publik Resmi</option>
-              <option value="OPERATIONAL">Operasional & Input</option>
+              <option value="OPERATIONAL">Operasional</option>
             </select>
           </div>
         )}
@@ -674,7 +667,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
           <Card
             title="Tren Bulanan"
             subtitle="18 periode terbaru"
-            provenance={monthlyChartData.length ? monthlyProvenance : undefined}
+            provenance={monthlyProvenance}
             help="Menampilkan penjualan, produksi, dan kendaraan listrik per bulan dari publikasi resmi atau input pengguna."
           >
             <div className="h-72">
@@ -702,7 +695,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
 
           <Card
             title={`Tren Tahunan${annualRangeLabel}`}
-            provenance={annualChartData.length ? annualProvenance : undefined}
+            provenance={annualProvenance}
             help="Rentang mengikuti data tahunan yang tersedia; batas wilayah pelaporan mengalami pembaruan sejak 2022."
           >
             <div className="h-72">
@@ -732,7 +725,6 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
       {showOps && (
         <Card
           title="Ringkasan Operasional Langsung"
-          provenance="LIVE_OPERATIONAL"
           help="Diperbarui otomatis dari transaksi modul Pengadaan, Produksi, Persediaan, dan Logistik."
         >
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
@@ -773,7 +765,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
       {showBenchmarks && (
         <Card
           title={`Benchmark Produksi Global (${displayedBenchmarks.length})`}
-          provenance={displayedBenchmarks.some((b) => b.data_status === 'INDUSTRY_CONTEXT') ? 'INDUSTRY_CONTEXT' : 'SYNTHETIC'}
+          provenance={displayedBenchmarks.some((b) => b.data_status === 'INDUSTRY_CONTEXT') ? 'INDUSTRY_CONTEXT' : undefined}
           help="Statistik produksi otomotif global sebagai pembanding pasar, tidak pernah dicampur ke total Toyota. Baris non-resmi dapat dikelola langsung di tabel ini."
           action={
             <div className="flex items-center gap-2 flex-wrap">
@@ -784,7 +776,7 @@ export function ReportsAndOicaPage({ initialSection }: { initialSection?: string
               >
                 <option value="ALL">Semua Sumber</option>
                 <option value="OFFICIAL">Resmi OICA</option>
-                <option value="OPERATIONAL">Input Pengguna & Simulasi</option>
+                <option value="OPERATIONAL">Operasional</option>
               </select>
               {canEditBenchmarks && (
                 <Button size="sm" variant="primary" onClick={openCreateBench}>
@@ -1242,7 +1234,7 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                     <td className="py-2 px-3 font-mono font-semibold text-[#0F172A]">{doc.document_code}</td>
                     <td className="py-2 px-3 text-[#0F172A]">{doc.title}</td>
                     <td className="py-2 px-3 text-[#475569]">{formatDomainToken(doc.source_type)}</td>
-                    <td className="py-2 px-3"><ProvenanceBadge status={doc.data_status} /></td>
+                    <td className="py-2 px-3"><ProvenanceBadge status={doc.document_code?.startsWith('USER-') ? 'USER_INPUT' : doc.data_status} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -1536,6 +1528,7 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                       <th className="py-2 px-3 font-semibold">Berkas / Sheet / Baris</th>
                       <th className="py-2 px-3 font-semibold">Periode</th>
                       <th className="py-2 px-3 font-semibold">Sumber</th>
+                      <th className="py-2 px-3 font-semibold">Dicatat oleh</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EEF2F6]">
@@ -1547,7 +1540,15 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                           {r.source_file} · {r.source_sheet_or_page} · {r.source_row_reference}
                         </td>
                         <td className="py-2 px-3 font-mono">{r.source_period}</td>
-                        <td className="py-2 px-3"><ProvenanceBadge status={r.data_status} /></td>
+                        <td className="py-2 px-3">
+                          <ProvenanceBadge status={r.source_sheet_or_page === 'MANUAL_CRUD' ? 'USER_INPUT' : r.data_status} />
+                        </td>
+                        <td className="py-2 px-3 text-[#475569]">
+                          <div>{r.created_by_name || r.created_by || '-'}</div>
+                          <div className="font-mono text-[10px] text-[#64748B]">
+                            {r.created_at ? r.created_at.slice(0, 16).replace('T', ' ') : '-'}
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1797,7 +1798,7 @@ export function DataGovernancePage({ initialSection, detailBatchId }: { initialS
                 onChange={(e) => setNewParam({ ...newParam, dataStatus: e.target.value })}
                 className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg bg-white"
               >
-                <option value="SYNTHETIC">Data Simulasi</option>
+                <option value="SYNTHETIC">Baseline</option>
                 <option value="CASE_REFERENCE">Referensi Kasus</option>
               </select>
             </div>

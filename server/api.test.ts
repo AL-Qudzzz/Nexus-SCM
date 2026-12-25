@@ -1560,6 +1560,19 @@ test('Dynamic Operational CRUD (Supply Facts, Benchmarks, Master Data) & Live KP
     });
     assert.equal(deleteOfficial.status, 403);
 
+    // Official history and newer user input appear as one series
+    const merged = await api(baseUrl, '/reports/executive', { token: audToken });
+    const sales = merged.json.data.combinedMonthly.filter((r: any) => r.measure_group === 'SALES');
+    assert.deepEqual(
+      sales.filter((r: any) => ['2025-12', '2026-10'].includes(r.period_code)).map((r: any) => [r.period_code, Number(r.value)]),
+      [['2025-12', 912000], ['2026-10', 890000]]
+    );
+    const mergedOverview = await api(baseUrl, '/overview', { token: adminToken });
+    assert.equal(Number(mergedOverview.json.data.kpis.latestGlobalSales.value), 890000);
+    const history = await api(baseUrl, `/data/lineage/PUBLIC_SUPPLY_FACT/${factId}`, { token: adminToken });
+    assert.equal(history.json.data.records.length, 2);
+    assert.ok(history.json.data.records.every((r: any) => r.created_by_name));
+
     const deleteOperational = await api(baseUrl, `/data/supply-facts/${aliasFactId}`, {
       method: 'DELETE',
       token: adminToken,

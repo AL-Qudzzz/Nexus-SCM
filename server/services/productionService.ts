@@ -1,4 +1,5 @@
 import type { DbClient } from '../db/adapter.ts';
+import { buildSupplyProvenanceFilter } from './demandService.ts';
 import type { AuthUser } from './authService.ts';
 import { AppError, newId, nextDocNumber, nowIso } from './helpers.ts';
 import { createApprovalRequest, notifyRole, recordAuditLog, recordWorkflowEvent } from './workflowService.ts';
@@ -1359,19 +1360,19 @@ export async function getProductionAttainment(db: DbClient, actor?: AuthUser) {
      LIMIT 12`
   );
 
-  const operationalProductionSeries = await db.all(
-    `SELECT p.period_code, p.region_code, p.value, p.yoy_rate, p.source_document_code, p.data_status
-     FROM public_supply_facts p
-     WHERE p.data_status = 'SYNTHETIC' AND p.measure_group = 'PRODUCTION' AND p.period_grain = 'MONTHLY' AND p.region_code = 'GLOBAL' AND p.scope_label = p.region_code
-       AND (p.source_document_code = 'USER-INPUT' OR NOT EXISTS (
-         SELECT 1 FROM public_supply_facts u
-         WHERE u.measure_group = p.measure_group AND u.scope_label = p.scope_label AND u.region_code = p.region_code
-           AND u.period_code = p.period_code AND u.period_grain = p.period_grain AND u.period_type = p.period_type
-           AND u.source_document_code = 'USER-INPUT'
-       ))
-     ORDER BY p.period_code DESC
-     LIMIT 12`
-  );
+  const productionSeries = (mode: 'OPERATIONAL' | 'COMBINED') =>
+    db.all(
+      `SELECT p.period_code, p.region_code, p.value, p.yoy_rate, p.source_document_code, p.data_status
+       FROM public_supply_facts p
+       WHERE p.measure_group = 'PRODUCTION' AND p.period_grain = 'MONTHLY' AND p.region_code = 'GLOBAL' AND p.scope_label = p.region_code
+         AND ${buildSupplyProvenanceFilter('p', mode)}
+       ORDER BY p.period_code DESC
+       LIMIT 12`
+    );
+  const [operationalProductionSeries, combinedProductionSeries] = await Promise.all([
+    productionSeries('OPERATIONAL'),
+    productionSeries('COMBINED'),
+  ]);
 
   return {
     syntheticSummary: {
@@ -1392,14 +1393,17 @@ export async function getProductionAttainment(db: DbClient, actor?: AuthUser) {
             : 0,
       })),
     },
+    combinedProductionContext: {
+      series: [...combinedProductionSeries].reverse(),
+    },
     publicReferenceContext: {
       dataStatus: 'REAL_PUBLIC',
-      note: 'Toyota Motor Corporation monthly global production actuals (separate statistical domain; never summed with synthetic MES orders).',
+      note: 'Toyota Motor Corporation monthly global production actuals (separate statistical domain; never summed with factory production orders).',
       series: [...publicProductionActuals].reverse(),
     },
     operationalProductionContext: {
       dataStatus: 'SYNTHETIC',
-      note: 'Operational/demo monthly global production series (manual CRUD entries override generated baseline).',
+      note: 'Operational monthly global production series (user entries override the baseline).',
       series: [...operationalProductionSeries].reverse(),
     },
   };

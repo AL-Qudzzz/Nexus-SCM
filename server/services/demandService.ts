@@ -9,7 +9,7 @@ import { assertDealerScope, assertRegionScope, isGlobalScope } from './scopePoli
 
 export type SupplySourceMode = 'COMBINED' | 'OFFICIAL' | 'OPERATIONAL' | 'USER_INPUT';
 
-function buildSupplyProvenanceFilter(tableAlias: string, sourceMode: SupplySourceMode): string {
+export function buildSupplyProvenanceFilter(tableAlias: string, sourceMode: SupplySourceMode): string {
   const t = tableAlias;
   if (sourceMode === 'OFFICIAL') {
     return `(${t}.data_status = 'REAL_PUBLIC' AND ${t}.is_synthetic = 0)`;
@@ -412,6 +412,24 @@ export async function updateSupplyFact(
       throw err;
     }
 
+    // Lineage keeps who turned a baseline row into user input, and when.
+    await db.run(
+      `INSERT INTO data_lineage (
+         lineage_id, entity_type, entity_id, source_document_id, source_document_code, source_file,
+         source_sheet_or_page, source_row_reference, source_period, period_grain, period_type, unit,
+         import_batch_id, region_mapping_version, data_status, is_synthetic, created_by, created_at
+       ) VALUES (?, 'PUBLIC_SUPPLY_FACT', ?, 'DOC-USER-INPUT-SUPPLY', 'USER-INPUT', 'operational-crud', 'MANUAL_CRUD', ?, ?, ?, 'ACTUAL', ?, NULL, ?, 'SYNTHETIC', 1, ?, ?)`,
+      newId('LIN'),
+      existing.fact_id,
+      nextRowRef,
+      nextPeriod,
+      inferredGrain,
+      params.unit?.trim() || existing.unit,
+      regionMappingVersion,
+      params.actor.userId,
+      nowIso()
+    );
+
     await recordAuditLog(db, {
       actorId: params.actor.userId,
       actorEmail: params.actor.email,
@@ -587,20 +605,13 @@ export async function runForecastJob(
     observations = await loadByMode('OFFICIAL');
   } else if (mode === 'OPERATIONAL') {
     observations = await loadByMode('OPERATIONAL');
-  } else if (mode === 'COMBINED') {
-    observations = await loadByMode('COMBINED');
   } else {
-    const verified = await loadByMode('OFFICIAL');
-    observations = verified.length ? verified : await loadByMode('OPERATIONAL');
+    // AUTO follows the same per-period precedence as every list and chart.
+    observations = await loadByMode('COMBINED');
   }
 
   const distinctSources = [...new Set(observations.map((o) => o.sourceDocumentCode))];
-  const sourceDataVersion =
-    distinctSources.length === 1
-      ? distinctSources[0]
-      : distinctSources.includes('USER-INPUT')
-        ? distinctSources.join('+')
-        : distinctSources[0] ?? 'DEMO-TOYOTA';
+  const sourceDataVersion = distinctSources.join('+');
 
   if (observations.length === 0) {
     throw new AppError(400, 'NO_SERIES_DATA', `No monthly actual or operational observations found for ${params.metricGroup} / ${params.regionCode}.`);
@@ -1185,7 +1196,7 @@ export async function recommendDealerOrders(
 
   return {
     advisoryOnly: true,
-    note: 'TOSS-inspired dealer replenishment advisory (SYNTHETIC). Planners review and manually submit dealer orders.',
+    note: 'TOSS-inspired dealer replenishment advisory. Planners review and manually submit dealer orders.',
     recommendations,
   };
 }

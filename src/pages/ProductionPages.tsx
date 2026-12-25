@@ -499,15 +499,8 @@ export function ProductionPlansAndMrpPage({
       </div>
 
       {section === 'overview' && attainment?.syntheticSummary && (() => {
-        const officialSeries = attainment.publicReferenceContext?.series || [];
-        const operationalSeries = attainment.operationalProductionContext?.series || [];
-        const hasOfficialSeries = officialSeries.length > 0;
-        const refSeries = hasOfficialSeries ? officialSeries : operationalSeries;
-        const hasManualRef = !hasOfficialSeries && refSeries.some((s: any) => s.source_document_code === 'USER-INPUT');
-        const refProvenance = hasOfficialSeries ? 'REAL_PUBLIC' : hasManualRef ? 'OPERATIONAL' : 'SYNTHETIC';
-        const refHelp = hasOfficialSeries
-          ? 'Data produksi bulanan global resmi Toyota sebagai pembanding terpisah; tidak pernah dijumlahkan dengan order manufaktur operasional.'
-          : 'Seri produksi bulanan global dari data operasional/simulasi (input pengguna menimpa baseline awal; terpisah dari order produksi pabrik). Impor workbook resmi untuk menampilkan data publik.';
+        const refSeries: any[] = attainment.combinedProductionContext?.series || [];
+        const allOfficial = refSeries.length > 0 && refSeries.every((row) => row.data_status === 'REAL_PUBLIC');
 
         return (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -517,14 +510,12 @@ export function ProductionPlansAndMrpPage({
               value={`${attainment.syntheticSummary.attainmentPct ?? 0}%`}
               meta={`${formatNumber(attainment.syntheticSummary.totalCompletedQty)} / ${formatNumber(attainment.syntheticSummary.totalPlannedQty)} unit selesai`}
               help="Rasio unit selesai terhadap total target pada seluruh order produksi aktif (tidak dibatalkan)."
-              provenance="SYNTHETIC"
               tone="blue"
             />
           </div>
           <Card
             title="Rincian Capaian per Pabrik & Model"
             help="Perbandingan total unit selesai dan rencana produksi dari seluruh order manufaktur operasional."
-            provenance="SYNTHETIC"
             className="lg:col-span-5"
           >
             {(attainment.syntheticSummary.breakdown || []).length === 0 ? (
@@ -549,9 +540,9 @@ export function ProductionPlansAndMrpPage({
             )}
           </Card>
           <Card
-            title={hasOfficialSeries ? 'Referensi Produksi Global' : 'Seri Produksi Global'}
-            help={refHelp}
-            provenance={refProvenance}
+            title="Seri Produksi Global"
+            help="Produksi global bulanan. Tiap periode memakai angka resmi bila ada, lalu input pengguna, lalu baseline. Tidak dijumlahkan dengan order produksi pabrik."
+            provenance={allOfficial ? 'REAL_PUBLIC' : undefined}
             className="lg:col-span-3"
           >
             {refSeries.length === 0 ? (
@@ -578,7 +569,6 @@ export function ProductionPlansAndMrpPage({
         <Card
           title={`Detail Rencana Produksi · ${planDetail.plan_number}`}
           subtitle={`${planDetail.factory_name} · Sumber ${planDetail.demand_plan_number} · Periode ${planDetail.period_code}`}
-          provenance="SYNTHETIC"
           action={<StatusBadge status={planDetail.status} />}
         >
           <div className="space-y-2 text-xs">
@@ -600,7 +590,7 @@ export function ProductionPlansAndMrpPage({
       )}
 
       {(section === 'overview' || section === 'plans') && (
-        <Card title="Daftar Rencana Produksi" provenance="SYNTHETIC">
+        <Card title="Daftar Rencana Produksi">
           {(ws.plans || []).length === 0 ? (
             <EmptyState title="Belum ada rencana produksi" description="Buat rencana produksi dari rencana permintaan yang telah dirilis." />
           ) : (
@@ -715,7 +705,6 @@ export function ProductionPlansAndMrpPage({
           title={`Hasil Perhitungan MRP · ${mrpDetail.run_number}`}
           subtitle={`Rencana ${mrpDetail.production_plan_number} · Dijalankan ${mrpDetail.run_at?.slice(0, 16).replace('T', ' ')}`}
           help="Kebutuhan Bersih = maks(0, Kebutuhan Kotor + Safety Stock − Stok Tersedia − Pasokan Masuk Terkonfirmasi)."
-          provenance="SYNTHETIC"
           action={
             <div className="flex flex-wrap items-center gap-1.5">
               {(ws.mrpRuns || []).slice(0, 4).map((m: any) => (
@@ -820,7 +809,6 @@ export function ProductionPlansAndMrpPage({
             <Card
               title="Struktur Bill of Material (BOM)"
               help="Hanya revisi BOM berstatus Draf yang dapat diubah langsung. Untuk mengubah BOM Aktif, buat revisi baru lalu aktifkan."
-              provenance="SYNTHETIC"
             >
               <div className="space-y-3">
                 {ws.boms.map((b: any) => (
@@ -863,7 +851,7 @@ export function ProductionPlansAndMrpPage({
           )}
 
           {(section === 'overview' || section === 'factories' || section === 'capacity') && (
-            <Card title="Pabrik & Skenario Kapasitas" provenance="SYNTHETIC">
+            <Card title="Pabrik & Skenario Kapasitas">
               <div className="space-y-3 text-xs">
                 {(section === 'factories' || section === 'overview') && (
                   <div className="space-y-2">
@@ -1736,7 +1724,6 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
         <Card
           title={`Detail Order · ${orderDetail.order_number}`}
           subtitle={`${orderDetail.model_code} · ${orderDetail.model_name} · ${orderDetail.factory_name}`}
-          provenance="SYNTHETIC"
           action={<StatusBadge status={orderDetail.status} />}
         >
           <div className="mb-4">
@@ -1791,7 +1778,7 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
         </Card>
       )}
 
-      <Card title="Daftar Order Produksi" provenance="SYNTHETIC">
+      <Card title="Daftar Order Produksi">
         {(ws.orders || []).length === 0 ? (
           <EmptyState title="Belum ada order produksi" description="Buat order produksi dari rencana produksi dan hasil MRP aktif." />
         ) : (
@@ -1942,7 +1929,6 @@ export function ProductionOrdersPage({ detailOrderId }: { detailOrderId?: string
       <Card
         title="Antrean Check-In Kendaraan Jadi (FG GRN)"
         help="Unit kendaraan yang selesai dirakit menunggu penerimaan fisik (GRN) oleh tim gudang sebelum masuk ke saldo stok tersedia."
-        provenance="SYNTHETIC"
       >
         {(ws.fgReceiptReferences || []).length === 0 ? (
           <EmptyState title="Tidak ada antrean check-in" description="Referensi kendaraan jadi akan muncul setelah order produksi diselesaikan." />
