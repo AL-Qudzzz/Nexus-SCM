@@ -81,10 +81,17 @@ test('SCM Nexus Full-Stack API, Security/RBAC, End-to-End Flow, and Ledger Recon
     const previousNodeEnv = process.env.NODE_ENV;
     const previousDemoAutofill = process.env.ENABLE_DEMO_AUTOFILL;
     process.env.NODE_ENV = 'production';
-    process.env.ENABLE_DEMO_AUTOFILL = 'true';
+    delete process.env.ENABLE_DEMO_AUTOFILL;
     try {
-      const prodDemoFill = await api(baseUrl, '/auth/demo-autofill', { method: 'POST', body: { email: 'admin@scmnexus.demo' } });
-      assert.equal(prodDemoFill.status, 403);
+      const prodDemoFillDisabled = await api(baseUrl, '/auth/demo-autofill', { method: 'POST', body: { email: 'admin@scmnexus.demo' } });
+      assert.equal(prodDemoFillDisabled.status, 403);
+
+      process.env.ENABLE_DEMO_AUTOFILL = 'true';
+      const prodDemoFillEnabled = await api(baseUrl, '/auth/demo-autofill', { method: 'POST', body: { email: 'admin@scmnexus.demo' } });
+      assert.equal(prodDemoFillEnabled.status, 200);
+      assert.equal(prodDemoFillEnabled.json.data.email, 'admin@scmnexus.demo');
+      assert.equal(prodDemoFillEnabled.json.data.password, DEMO_PASSWORD);
+
       const prodDemoLogin = await api(baseUrl, '/auth/login', {
         method: 'POST',
         body: { email: 'admin@scmnexus.demo', password: DEMO_PASSWORD },

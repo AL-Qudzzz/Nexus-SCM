@@ -219,7 +219,7 @@ export const SEEDED_DEMO_EMAILS = [
 ] as const;
 
 export function getDemoSeedPassword(): string {
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DEMO_AUTOFILL !== 'true') {
     throw new Error('Demo account credentials are unavailable in production.');
   }
   return process.env.SEED_DEMO_PASSWORD || 'ScmNexusDemo!2026';
