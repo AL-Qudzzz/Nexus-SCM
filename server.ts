@@ -1,4 +1,4 @@
-import './server/loadEnv.ts';
+import './server/config/loadEnv.ts';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';

@@ -1,3 +1,3 @@
-import { loadEnvironment } from './envConfig.ts';
+import { loadEnvironment } from './env.ts';
 
 loadEnvironment();

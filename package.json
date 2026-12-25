@@ -1,5 +1,5 @@
 {
-  "name": "react-example",
+  "name": "scm-nexus",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -9,7 +9,7 @@
     "build": "vite build && npm run build:server",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "test": "tsx --test server/domain/rules.test.ts server/db/schema.test.ts server/services/toyotaWorkbookParser.test.ts server/services/oicaWorkbookParser.test.ts server/runtimeConfig.test.ts server/api.test.ts src/lib/format.test.ts"
   },

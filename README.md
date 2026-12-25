@@ -145,6 +145,7 @@ Password default lokal: **`ScmNexusDemo!2026`** (Docker Compose: **`DemoPass2026
 ```text
 ├── server.ts                  # Entrypoint HTTP server (Express + Vite dev / static prod)
 ├── server/
+│   ├── config/                # Pemuatan variabel lingkungan (.env.local → .env)
 │   ├── domain/                # Pure business rules & formulas (rules.ts + rules.test.ts)
 │   ├── db/                    # Dual SQLite/PG adapter, schema.ts (v5), seed.ts, migrations 001–005
 │   ├── services/              # Transactional domain services (M1–M5, Governance, Auth, Parsers)
@@ -154,7 +155,16 @@ Password default lokal: **`ScmNexusDemo!2026`** (Docker Compose: **`DemoPass2026
 │   ├── pages/                 # Code-split lazy pages (Public EN + Workspace ID + Supplier Portal)
 │   ├── components/            # AppShell, Primitives (InfoTooltip, Card, Modal), EntityExtensions
 │   └── lib/                   # API client, authContext, router, Bahasa Indonesia formatters
-├── docs/                      # Dokumentasi teknis, panduan demo, API, skema DB, & ADR
+├── docs/                      # Dokumentasi (indeks di docs/README.md)
+│   ├── product/               # PRD, alur aplikasi, arahan desain
+│   ├── technical/             # Arsitektur, API, skema DB, pengujian
+│   ├── diagrams/              # Flowchart, DFD, user flow
+│   ├── guides/                # Panduan pengguna & demo
+│   ├── adr/                   # Architecture Decision Records
+│   ├── audit/                 # Laporan audit & baseline
+│   └── production/            # Status fitur & keterlacakan
+├── scripts/                   # Migrasi, backup, restore, dan SQL utilitas
+├── graphify-out/              # Graf pengetahuan kode (hasil generate 'graphify')
 ├── GLOSSARY.md                # Kamus istilah domain resmi
 └── data toyota/               # (Git-ignored) Workbook lokal sumber Toyota & OICA
 ```
@@ -174,11 +184,11 @@ Password default lokal: **`ScmNexusDemo!2026`** (Docker Compose: **`DemoPass2026
 | Dokumen | Isi & Target Pembaca |
 |---|---|
 | [`GLOSSARY.md`](GLOSSARY.md) | Kamus resmi istilah SCM & provenance yang digunakan di seluruh aplikasi. |
-| [`docs/USER-GUIDE-AND-DEMO.md`](docs/USER-GUIDE-AND-DEMO.md) | Panduan pengguna per peran, Dynamic CRUD, naskah demo presentasi 15 menit, & matriks Q&A dosen. |
-| [`docs/API-REFERENCE.md`](docs/API-REFERENCE.md) | Referensi lengkap 161 endpoint REST `/api/v1`, kontrak keamanan, RBAC, scope, & idempotency. |
-| [`docs/DATABASE-SCHEMA.md`](docs/DATABASE-SCHEMA.md) | Referensi 78/79 tabel (domain D1–D11), riwayat migrasi `001`–`005`, dan invarian integritas data. |
+| [`docs/guides/USER-GUIDE-AND-DEMO.md`](docs/guides/USER-GUIDE-AND-DEMO.md) | Panduan pengguna per peran, Dynamic CRUD, naskah demo presentasi 15 menit, & matriks Q&A dosen. |
+| [`docs/technical/API-REFERENCE.md`](docs/technical/API-REFERENCE.md) | Referensi lengkap 161 endpoint REST `/api/v1`, kontrak keamanan, RBAC, scope, & idempotency. |
+| [`docs/technical/DATABASE-SCHEMA.md`](docs/technical/DATABASE-SCHEMA.md) | Referensi 78/79 tabel (domain D1–D11), riwayat migrasi `001`–`005`, dan invarian integritas data. |
 | [`docs/adr/`](docs/adr/) | Architecture Decision Records (`0001`–`0004`) untuk keputusan desain utama. |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Desain arsitektur mendalam, alur data, dan tanggung jawab komponen. |
-| [`docs/PRD_SCM_Nexus_Toyota.md`](docs/PRD_SCM_Nexus_Toyota.md) | Product Requirements Document awal & 67 kebutuhan fungsional (P0/P1). |
-| [`docs/TESTING-GUIDE.md`](docs/TESTING-GUIDE.md) | Strategi dan panduan pengujian otomatis. |
+| [`docs/technical/ARCHITECTURE.md`](docs/technical/ARCHITECTURE.md) | Desain arsitektur mendalam, alur data, dan tanggung jawab komponen. |
+| [`docs/product/PRD_SCM_Nexus_Toyota.md`](docs/product/PRD_SCM_Nexus_Toyota.md) | Product Requirements Document awal & 67 kebutuhan fungsional (P0/P1). |
+| [`docs/technical/TESTING-GUIDE.md`](docs/technical/TESTING-GUIDE.md) | Strategi dan panduan pengujian otomatis. |
 | [`docs/production/`](docs/production/) | Catatan baseline audit, status fitur, dan matriks keterlacakan kebutuhan. |

@@ -17,6 +17,12 @@ data toyota/
 # Non-essential docs & metadata for setup
 BUILD-STATUS.md
 DECISIONS.md
-# docs/
 .aistudio/
 .agents/
+
+# Graphify cache and machine-specific files (the report and graph stay tracked)
+graphify-out/cache/
+graphify-out/.graphify_python
+graphify-out/.graphify_root
+graphify-out/cost.json
+graphify-out/manifest.json
